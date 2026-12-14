@@ -1,8 +1,5 @@
 name: Graveyard dependency check
-description: >-
-  Scores the direct dependencies of a project with the Dependency Vitality Index. The step fails when a
-  dependency's DVI is below fail-under, when a dependency is deprecated, or when it has a critical vulnerability.
-  Run actions/checkout before this action, because it scans the checked-out workspace.
+description: Fail CI when dependencies are deprecated, poorly maintained or critically vulnerable, with an explainable health score.
 
 branding:
   icon: activity
