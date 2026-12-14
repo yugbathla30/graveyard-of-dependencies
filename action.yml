@@ -4,6 +4,10 @@ description: >-
   dependency's DVI is below fail-under, when a dependency is deprecated, or when it has a critical vulnerability.
   Run actions/checkout before this action, because it scans the checked-out workspace.
 
+branding:
+  icon: activity
+  color: green
+
 inputs:
   path:
     description: Directory or manifest to scan, relative to the repository root.

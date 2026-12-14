@@ -1,7 +1,7 @@
 # Testing
 
 The project has two test suites: Python tests for the backend (pytest) and TypeScript tests for the web app (Vitest). Both run
-without network access. CI (`.github/workflows/ci.yml`) runs them on every push and pull request.
+without network access. A CI workflow that runs them on Python 3.10 and 3.12 is kept at `ci/github-actions-ci.yml`. It is stored outside `.github/workflows/` because GitHub Marketplace does not allow workflow files in an action's repository, so GitHub does not run it. To enable it in a fork, copy it to `.github/workflows/ci.yml`.
 
 Counts at the time of writing, from the commands below:
 

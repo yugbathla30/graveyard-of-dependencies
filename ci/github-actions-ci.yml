@@ -1,3 +1,8 @@
+# Inactive copy of the CI workflow.
+# GitHub Marketplace does not allow workflow files in an action's repository, so this file lives
+# outside .github/workflows and GitHub does not run it. To re-enable CI (for example in a fork),
+# copy it back:  mkdir -p .github/workflows && cp ci/github-actions-ci.yml .github/workflows/ci.yml
+
 name: CI
 
 on:

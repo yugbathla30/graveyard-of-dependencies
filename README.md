@@ -259,7 +259,7 @@ frontend/                Preact + Vite web app (builds into backend/app/static)
 docs/                    architecture, design, scoring, data sources, API, testing
 action.yml               GitHub composite action
 docker-compose.yml       app service, optional postgres profile
-.github/workflows/ci.yml backend tests on Python 3.10 and 3.12, frontend checks
+ci/github-actions-ci.yml  CI workflow (inactive copy; see docs/TESTING.md)
 ```
 
 The Dockerfile is `backend/Dockerfile`; its build context is the repository root.
