@@ -1,0 +1,48 @@
+{
+  "info": {
+    "name": "Example_Py",
+    "version": "2.1.0",
+    "summary": "A friendly HTTP library",
+    "keywords": "http, client web,requests",
+    "license": "Apache-2.0",
+    "home_page": "https://example.org/example-py",
+    "project_urls": {
+      "Documentation": "https://example-py.readthedocs.io",
+      "Homepage": "https://github.com/someone-else/unrelated",
+      "Source Code": "https://github.com/example-org/example-py"
+    },
+    "classifiers": ["Development Status :: 5 - Production/Stable", "Programming Language :: Python :: 3"],
+    "requires_dist": [
+      "urllib3 (<3,>=1.21.1)",
+      "charset_normalizer<4,>=2",
+      "PySocks!=1.5.7,>=1.5.6; extra == 'socks'",
+      "Chardet>=3.0; python_version < '3' and extra == \"legacy\"",
+      "typing_extensions; python_version < '3.8'",
+      "Idna",
+      "urllib3>=1.0"
+    ]
+  },
+  "releases": {
+    "0.5": [],
+    "1.0": [
+      {"upload_time_iso_8601": "2020-01-05T08:00:00.123456Z", "yanked": false, "filename": "example_py-1.0-py3-none-any.whl"},
+      {"upload_time_iso_8601": "2020-01-05T07:59:00.000001Z", "yanked": false, "filename": "example_py-1.0.tar.gz"}
+    ],
+    "1.1": [
+      {"upload_time_iso_8601": "2020-09-10T10:00:00.000000Z", "yanked": true, "filename": "example_py-1.1.tar.gz"},
+      {"upload_time_iso_8601": "2020-09-12T10:00:00.000000Z", "yanked": false, "filename": "example_py-1.1-py3-none-any.whl"}
+    ],
+    "1.2": [
+      {"upload_time_iso_8601": "2021-02-01T10:00:00.000000Z", "yanked": true, "filename": "example_py-1.2.tar.gz"}
+    ],
+    "2.0a1": [
+      {"upload_time_iso_8601": "2022-03-01T10:00:00.000000Z", "yanked": false, "filename": "example_py-2.0a1.tar.gz"}
+    ],
+    "2.0": [
+      {"upload_time_iso_8601": "2022-06-01T10:00:00Z", "yanked": false, "filename": "example_py-2.0.tar.gz"}
+    ],
+    "2.1.0": [
+      {"upload_time_iso_8601": "2024-11-30T23:59:59.999999Z", "yanked": false, "filename": "example_py-2.1.0.tar.gz"}
+    ]
+  }
+}

@@ -1,0 +1,208 @@
+{
+  "npm": {
+    "request": [
+      {
+        "name": "axios",
+        "note": "request is deprecated; axios is an actively maintained promise-based HTTP client with a different API."
+      },
+      {
+        "name": "got",
+        "note": "request is deprecated; got is an actively maintained HTTP client for Node.js with a different API."
+      },
+      {
+        "name": "undici",
+        "note": "request is deprecated; undici is the HTTP client that powers fetch in Node.js and has its own API."
+      }
+    ],
+    "moment": [
+      {
+        "name": "dayjs",
+        "note": "Moment is in maintenance mode; Day.js is a small date library with a similar chaining style but not identical behaviour."
+      },
+      {
+        "name": "date-fns",
+        "note": "Moment is in maintenance mode; date-fns offers modular, immutable date functions rather than a wrapper object."
+      },
+      {
+        "name": "luxon",
+        "note": "Moment is in maintenance mode; Luxon is an immutable date library with built-in time zone support."
+      }
+    ],
+    "node-sass": [
+      {
+        "name": "sass",
+        "note": "node-sass is deprecated; Dart Sass (the sass package) is the primary implementation of Sass."
+      }
+    ],
+    "tslint": [
+      {
+        "name": "eslint",
+        "note": "TSLint is deprecated in favour of ESLint with typescript-eslint."
+      }
+    ],
+    "left-pad": [
+      {
+        "name": null,
+        "note": "Not needed on modern runtimes: use String.prototype.padStart."
+      }
+    ],
+    "querystring": [
+      {
+        "name": null,
+        "note": "The legacy querystring module is superseded by the built-in URLSearchParams."
+      }
+    ],
+    "istanbul": [
+      {
+        "name": "nyc",
+        "note": "The original istanbul package is deprecated; nyc is the Istanbul command-line client."
+      },
+      {
+        "name": "c8",
+        "note": "The original istanbul package is deprecated; c8 reports coverage using V8's built-in coverage data."
+      }
+    ],
+    "mkdirp": [
+      {
+        "name": null,
+        "note": "Node.js 10.12+ can do this natively with fs.mkdir and the { recursive: true } option."
+      }
+    ],
+    "rimraf": [
+      {
+        "name": null,
+        "note": "Node.js 14.14+ can do this natively with fs.rm and the { recursive: true, force: true } options."
+      }
+    ],
+    "request-promise": [
+      {
+        "name": "axios",
+        "note": "request-promise wraps the deprecated request library; axios is a maintained promise-based HTTP client with a different API."
+      },
+      {
+        "name": "got",
+        "note": "request-promise wraps the deprecated request library; got is a maintained HTTP client with a different API."
+      }
+    ],
+    "gulp-util": [
+      {
+        "name": null,
+        "note": "gulp-util is deprecated and was split into individual modules; use the specific module for each helper you need."
+      }
+    ],
+    "nomnom": [
+      {
+        "name": "commander",
+        "note": "nomnom is no longer maintained; commander is a widely used command-line parser with a different API."
+      },
+      {
+        "name": "yargs",
+        "note": "nomnom is no longer maintained; yargs is a widely used command-line parser with a different API."
+      }
+    ],
+    "colors": [
+      {
+        "name": "chalk",
+        "note": "colors had a disruptive protest release in January 2022; chalk is a widely used terminal styling library."
+      },
+      {
+        "name": "picocolors",
+        "note": "colors had a disruptive protest release in January 2022; picocolors is a tiny terminal coloring library."
+      }
+    ],
+    "node-uuid": [
+      {
+        "name": "uuid",
+        "note": "node-uuid is deprecated; the uuid package is its maintained successor."
+      }
+    ],
+    "babel-eslint": [
+      {
+        "name": "@babel/eslint-parser",
+        "note": "babel-eslint is deprecated and was renamed to @babel/eslint-parser."
+      }
+    ],
+    "enzyme": [
+      {
+        "name": "@testing-library/react",
+        "note": "Enzyme has no official support for recent React versions; React Testing Library is the commonly recommended alternative."
+      }
+    ]
+  },
+  "pypi": {
+    "nose": [
+      {
+        "name": "pytest",
+        "note": "nose is no longer maintained; pytest is the actively maintained test runner and can run many nose-style tests."
+      }
+    ],
+    "pycrypto": [
+      {
+        "name": "pycryptodome",
+        "note": "PyCrypto is unmaintained; PyCryptodome is a maintained fork with a largely similar namespace."
+      },
+      {
+        "name": "cryptography",
+        "note": "PyCrypto is unmaintained; cryptography is a maintained library with a different API."
+      }
+    ],
+    "mock": [
+      {
+        "name": null,
+        "note": "Use unittest.mock in the standard library (Python 3.3+)."
+      }
+    ],
+    "sklearn": [
+      {
+        "name": "scikit-learn",
+        "note": "The sklearn package on PyPI is a deprecated alias; install scikit-learn instead."
+      }
+    ],
+    "distribute": [
+      {
+        "name": "setuptools",
+        "note": "distribute was merged back into setuptools."
+      }
+    ],
+    "pep8": [
+      {
+        "name": "pycodestyle",
+        "note": "pep8 was renamed to pycodestyle."
+      }
+    ],
+    "fuzzywuzzy": [
+      {
+        "name": "rapidfuzz",
+        "note": "fuzzywuzzy is no longer developed; rapidfuzz is a faster library covering similar fuzzy-matching functions."
+      },
+      {
+        "name": "thefuzz",
+        "note": "fuzzywuzzy was continued under the name thefuzz."
+      }
+    ],
+    "oauth2client": [
+      {
+        "name": "google-auth",
+        "note": "oauth2client is deprecated; google-auth is the supported replacement for Google API credentials."
+      }
+    ],
+    "futures": [
+      {
+        "name": null,
+        "note": "The futures backport is only for Python 2; use concurrent.futures in the standard library."
+      }
+    ],
+    "six": [
+      {
+        "name": null,
+        "note": "six is not needed in Python 3-only code."
+      }
+    ],
+    "typing": [
+      {
+        "name": null,
+        "note": "The typing backport is not needed: typing is part of the standard library since Python 3.5."
+      }
+    ]
+  }
+}

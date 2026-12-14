@@ -1,0 +1,38 @@
+{
+  "isArchived": false,
+  "isDisabled": false,
+  "stargazerCount": 4821,
+  "openIssues": {"totalCount": 37},
+  "openPrs": {"totalCount": 12},
+  "closedIssues": {"totalCount": 144},
+  "mergedPrs": {"nodes": [
+    {"mergedAt": "2026-05-10T09:00:00Z"},
+    {"mergedAt": "2026-01-02T12:00:00Z"},
+    {"mergedAt": "2025-06-02T00:00:00Z"},
+    {"mergedAt": "2025-05-31T23:59:59Z"},
+    {"mergedAt": null}
+  ]},
+  "mentionable": {"totalCount": 93},
+  "defaultBranchRef": {"target": {
+    "recentCount": {"totalCount": 212},
+    "priorCount": {"totalCount": 180},
+    "recentCommits": {"nodes": [
+      {"committedDate": "2026-05-28T10:00:00Z", "author": {"name": "Ada Lovelace", "user": {"login": "ada"}}},
+      {"committedDate": "2026-05-20T10:00:00Z", "author": {"name": "Ada Lovelace", "user": {"login": "ada"}}},
+      {"committedDate": "2026-04-02T10:00:00Z", "author": {"name": "Bob Builder", "user": null}},
+      {"committedDate": "2026-03-02T10:00:00Z", "author": {"name": "  ", "user": null}},
+      {"committedDate": "2026-02-02T10:00:00Z", "author": null}
+    ]},
+    "priorCommits": {"nodes": [
+      {"committedDate": "2025-03-01T10:00:00Z", "author": {"name": "Ada Lovelace", "user": {"login": "ada"}}},
+      {"committedDate": "2025-02-01T10:00:00Z", "author": {"name": "Carol", "user": {"login": "carol"}}}
+    ]},
+    "lastCommit": {"nodes": [{"committedDate": "2026-05-28T10:00:00Z"}]}
+  }},
+  "recentIssues": {"nodes": [
+    {"createdAt": "2026-04-01T00:00:00Z", "closedAt": "2026-04-03T00:00:00Z", "author": {"login": "u1"},
+     "comments": {"nodes": [{"createdAt": "2026-04-02T00:00:00Z", "author": {"login": "ada"}}]}},
+    {"createdAt": "2026-03-01T00:00:00Z", "closedAt": null, "author": {"login": "u2"},
+     "comments": {"nodes": []}}
+  ]}
+}

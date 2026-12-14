@@ -1,0 +1,6 @@
+[
+  {"sha": "a1", "author": {"login": "ada"}, "commit": {"author": {"name": "Ada Lovelace", "date": "2026-05-27T10:00:00Z"}, "committer": {"name": "GitHub", "date": "2026-05-28T10:00:00Z"}}},
+  {"sha": "a2", "author": {"login": "ada"}, "commit": {"author": {"name": "Ada Lovelace", "date": "2026-05-01T10:00:00Z"}, "committer": {"name": "GitHub", "date": "2026-05-01T10:00:00Z"}}},
+  {"sha": "a3", "author": null, "commit": {"author": {"name": "Bob Builder", "date": "2026-03-01T10:00:00Z"}, "committer": {"name": "Bob Builder", "date": "2026-03-01T10:00:00Z"}}},
+  {"sha": "a4", "author": null, "commit": {"author": {"name": "", "date": "2026-02-01T10:00:00Z"}, "committer": {"date": "2026-02-01T10:00:00Z"}}}
+]
