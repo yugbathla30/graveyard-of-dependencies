@@ -1,0 +1,53 @@
+# Graveyard of Dependencies
+#
+#   cp .env.example .env        # optional; edit settings such as GITHUB_TOKEN
+#   docker compose up --build   # then open http://localhost:8000
+#
+# The env_file entry below uses the long form with "required: false", which needs Docker Compose 2.24 or newer.
+
+services:
+  graveyard:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - graveyard-data:/app/data
+    restart: unless-stopped
+    mem_limit: 256m
+
+    # ------------------------------------------------------------------
+    # Optional PostgreSQL (compose profile "postgres").
+    #
+    # 1. Start the database:       docker compose --profile postgres up -d postgres
+    # 2. Point the app at it by setting, in .env:
+    #      DATABASE_URL=postgresql+psycopg://graveyard:<POSTGRES_PASSWORD>@postgres:5432/graveyard
+    # 3. The app image does NOT include the Postgres driver. Add it to backend/requirements.txt
+    #    (or to the Dockerfile's pip install step):
+    #      psycopg[binary]>=3.1
+    #    Without it the app fails to start with a "No module named psycopg" error.
+    # 4. Start everything:         docker compose --profile postgres up --build
+    #
+    # Migrations run automatically at app startup on whichever database DATABASE_URL names.
+    # ------------------------------------------------------------------
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_DB: graveyard
+      POSTGRES_USER: graveyard
+      # Change this in .env. The default is only for local experiments.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-graveyard-local-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    # No "ports:" entry: the database is reachable only from other services on this compose network.
+    restart: unless-stopped
+
+volumes:
+  graveyard-data:
+  postgres-data:

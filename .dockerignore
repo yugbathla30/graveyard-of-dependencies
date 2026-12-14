@@ -1,0 +1,19 @@
+# Keep the build context small. The Dockerfile builds the web app itself, so local build output is excluded.
+**/node_modules
+**/.venv
+**/venv
+**/data
+**/*.db
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+backend/app/static
+frontend/screenshots
+frontend/dist
+.git
+.github
+.env
+.env.*
+!.env.example
+docs
+**/.taste-skill
