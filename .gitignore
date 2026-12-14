@@ -1,0 +1,28 @@
+# Dependencies and virtual environments
+node_modules/
+.venv/
+venv/
+
+# Local runtime data (SQLite databases, WAL files, scan output)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local-only review material
+frontend/screenshots/
+.taste-skill/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.db-journal
+
+# Secrets and local settings
+.env
