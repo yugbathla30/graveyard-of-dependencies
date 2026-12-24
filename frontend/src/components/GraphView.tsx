@@ -2,14 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { GraphNode, ProjectGraph } from '../api/types';
 import { classMeta } from '../lib/format';
 import { layoutGraph, type LayoutNode } from '../lib/graphLayout';
-import { navigate } from '../lib/router';
+import { navigate, packagePath } from '../lib/router';
 import { Icon } from './ui';
 
 interface VB { x: number; y: number; w: number; h: number }
 
 export function packageHref(n: GraphNode): string {
   const direct = n.package_id ?? (/^\d+$/.test(String(n.id)) ? Number(n.id) : null);
-  if (direct) return `/packages/${direct}`;
+  if (direct) return packagePath(direct, n.resolved_version);
   return `/graveyard?q=${encodeURIComponent(n.label)}&ecosystem=${n.ecosystem}`;
 }
 

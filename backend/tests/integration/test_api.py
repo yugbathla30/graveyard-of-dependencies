@@ -195,7 +195,7 @@ async def test_upload_default_name_and_files_bracket_field(client, app):
 
 
 async def test_upload_unsupported_filename_415(client):
-    for name in ("package-lock.json", "malware.exe", "notes.txt", "../../etc/passwd"):
+    for name in ("Pipfile.lock", "malware.exe", "notes.txt", "../../etc/passwd"):
         r = await client.post(f"{API}/projects/scan", files=[("files", (name, b"{}", "text/plain"))])
         assert r.status_code == 415, name
     assert (await client.get(f"{API}/projects")).json()["items"] == []
@@ -262,7 +262,7 @@ async def test_rescan_github_and_upload(client, app):
     await app.state.runner.wait_idle(10)
     with session_scope(app.state.session_factory) as s:
         scans = s.scalars(select(Scan).where(Scan.project_id == acc["project_id"]).order_by(Scan.id)).all()
-        assert scans[0].input == scans[1].input and scans[1].status == "completed"
+        assert scans[0].input is None and [f["path"] for f in scans[1].input["files"]] and scans[1].status == "completed"
 
 
 async def test_rescan_404(client):
@@ -377,7 +377,8 @@ async def test_dependencies_default_listing_and_row_shape(client, scanned):
     assert set(row) == {"package_id", "name", "ecosystem", "constraint", "resolved_version", "latest_version", "outdated",
                         "dvi", "classification", "confidence", "deterioration_level", "last_release", "last_commit",
                         "vuln_count", "deprecated", "archived", "direct", "depth", "blast_radius", "dep_type",
-                        "source_files", "skipped_reason"}
+                        "source_files", "skipped_reason", "locked"}
+    assert row["locked"] is False  # nothing but the constraint was known
     assert row["constraint"] == "^4.0.0" and row["resolved_version"] == "4.17.21" and row["latest_version"] == "4.17.21"
     assert row["outdated"] is False and row["direct"] is True and row["depth"] == 1 and row["blast_radius"] == 1
     assert row["dep_type"] == "prod" and row["source_files"] == ["package.json"] and row["skipped_reason"] is None
@@ -467,7 +468,8 @@ async def test_graph(client, scanned):
     assert g["nodes"][0]["package_id"] is None and node_pid_ok(g)
     assert "root" in ids and g["truncated"] is False and g["depth_limit"] >= 1
     node = next(n for n in g["nodes"] if n["label"] == "lodash")
-    assert set(node) == {"id", "package_id", "label", "ecosystem", "classification", "dvi", "direct", "depth", "blast_radius"}
+    assert set(node) == {"id", "package_id", "label", "ecosystem", "classification", "dvi", "direct", "depth", "blast_radius",
+                         "resolved_version"}
     assert all(e["source"] in ids and e["target"] in ids for e in g["edges"])
     assert sum(1 for e in g["edges"] if e["source"] == "root") == 5
     labels = {n["label"] for n in g["nodes"]}
@@ -567,7 +569,8 @@ async def test_package_detail_history_and_used_by(client, app, scanned):
     assert d["health"]["dvi"] == lp["dvi"] and d["health"]["components"] and "deterioration" in d["health"]
     assert "now" not in d["signals"] and "_registry" not in d["signals"] and d["signals"]["vulns_checked"] is True
     assert d["vulnerabilities"] == [] and d["fetched_at"]
-    assert d["used_by"] == [{"project_id": scanned["project_id"], "name": "demo"}]
+    assert d["assessed_version"] == "4.17.21"
+    assert d["used_by"] == [{"project_id": scanned["project_id"], "name": "demo", "resolved_version": "4.17.21", "dvi": lp["dvi"]}]
     h = (await client.get(f"{API}/packages/{lp['id']}/history")).json()["items"]
     assert len(h) == 1 and set(h[0]) == {"observed_at", "dvi", "classification", "confidence", "deterioration_level", "model_version"}
     assert (await client.get(f"{API}/packages/999")).status_code == 404
@@ -712,7 +715,7 @@ async def test_notifications_list_read_and_read_all(client, app, scanned):
     _notify(app, scanned["project_id"], 3, read_first=True)
     allr = (await client.get(f"{API}/notifications")).json()["items"]
     assert [n["message"] for n in allr] == ["m2", "m1", "m0"]  # newest first
-    assert set(allr[0]) == {"id", "project_id", "package_id", "kind", "message", "created_at", "read"}
+    assert set(allr[0]) == {"id", "project_id", "package_id", "kind", "message", "created_at", "read", "resolved_version"}
     assert [n["message"] for n in (await client.get(f"{API}/notifications", params={"unread": "true"})).json()["items"]] == ["m2", "m1"]
     assert [n["message"] for n in (await client.get(f"{API}/notifications", params={"unread": "false"})).json()["items"]] == ["m0"]
     assert (await client.get(f"{API}/notifications", params={"unread": "maybe"})).status_code == 422

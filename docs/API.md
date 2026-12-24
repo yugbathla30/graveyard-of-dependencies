@@ -152,7 +152,7 @@ Notes:
 | `created_at`, `started_at`, `finished_at` | string\|null | |
 | `error` | string\|null | A fixed, user-safe message when `status` is `failed` |
 | `warnings` | string[] | Reasons a scan is partial, parse warnings, caps applied |
-| `manifests` | object[] | `{path, ecosystem, dependencies, error}` for each manifest read; `error` is `null` when it parsed |
+| `manifests` | object[] | `{path, ecosystem, dependencies, error}` for each manifest read; `error` is `null` when it parsed. `lock` is added when a lock file supplied versions |
 
 ### ProjectOut
 
@@ -177,10 +177,11 @@ Notes:
 | `package_id` | integer\|null | Use with `/packages/{id}`. `null` for skipped entries (git, path, URL, workspace) |
 | `name`, `ecosystem` | string | |
 | `constraint` | string | The manifest constraint, `""` if none |
-| `resolved_version` | string\|null | |
+| `resolved_version` | string\|null | The locked version, or the newest one the constraint allows |
+| `locked` | boolean\|null | Whether `resolved_version` came from a lock file. `null` on scans made before this was recorded |
 | `latest_version` | string\|null | |
 | `outdated` | boolean\|null | `null` when either version is missing or unparseable |
-| `dvi` | integer\|null | 0 to 100 |
+| `dvi` | integer\|null | 0 to 100, for `resolved_version`. This and the next three fields can differ from the package's own page, which describes the latest version |
 | `classification` | string\|null | |
 | `confidence` | integer\|null | 0 to 100 |
 | `deterioration_level` | string\|null | `none`, `low`, `moderate`, `high` or `unknown` |
@@ -207,18 +208,21 @@ Types match DependencyRow; `id` is the package id and `fetched_at` is when the r
 | `id`, `ecosystem`, `name`, `description`, `latest_version`, `repo_url` | | `repo_url` is `null` when no GitHub repository was found |
 | `registry_url` | string | npmjs.com or pypi.org page |
 | `license` | string\|null | |
+| `assessed_version` | string\|null | The version that `health` and `vulnerabilities` describe |
 | `health` | HealthResult\|null | See below |
 | `signals` | object | The observed inputs (see below) |
 | `vulnerabilities` | object[] | `{id, summary, severity, aliases, fixed_in, url}`. `severity` is `critical`, `high`, `moderate`, `low` or `unknown` |
 | `fetched_at` | string\|null | |
 | `fetch_error` | string\|null | Set when the registry lookup failed |
 | `partial` | boolean | True when some data could not be fetched |
-| `used_by` | object[] | `{project_id, name}` for projects whose latest completed scan includes the package |
+| `used_by` | object[] | `{project_id, name, resolved_version, dvi}` for projects whose latest completed scan includes the package |
 
 `signals` fields: `ecosystem`, `name`, `latest_version`, `release_dates`, `first_release`, `deprecated`, `deprecation_message`,
-`description`, `keywords`, `license`, `repo_url`, `repo_status` (`active`, `archived`, `disabled`, `not_found` or `null`), `stars`,
+`description`, `keywords`, `license`, `repo_url`, `repo_name` (`owner/name` as GitHub calls it now), `repo_status` (`active`, `archived`, `disabled`, `not_found` or `null`), `stars`,
 `last_commit`, `commits_last_365d`, `commits_prev_365d`, `commit_authors_recent`, `commit_authors_prior` (login to commit count),
-`contributors_count`, `open_issues`, `open_prs`, `closed_issues_last_365d`, `merged_prs_last_365d`, `median_issue_response_days`,
+`bot_commits_recent`, `bot_commits_prior`, `last_human_commit`, `recent_authors_sampled` (the author map covers only the newest
+commits), `contributors_count`, `open_issues`, `open_prs`, `open_items` (both together, when GitHub gave only the sum), `closed_issues_last_365d`, `merged_prs_last_365d`,
+`median_issue_response_days`, `estimated` (names of the counts above that are estimates),
 `vulnerabilities`, `vulns_checked`, `sources`. Any of them can be `null` when not observed.
 
 HealthResult:
@@ -235,7 +239,7 @@ HealthResult:
     "findings": [{"code": "slow_response", "severity": 1, "message": "..."}],
     "abandonment_evidence": []
   },
-  "model_version": "dvi-1.0"
+  "model_version": "dvi-1.1"
 }
 ```
 
@@ -295,16 +299,16 @@ curl -s "${AUTH[@]}" -X POST $BASE/projects/scan -H "Content-Type: application/j
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `files` | file, repeatable | yes | `files[]` is also accepted. Allowed names: `package.json`, `pyproject.toml`, `requirements*.txt`. Any directory part of the file name is dropped |
+| `files` | file, repeatable | yes | `files[]` is also accepted. Allowed names: `package.json`, `pyproject.toml`, `requirements*.txt`, plus the lock files `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `poetry.lock`, `uv.lock` and `pdm.lock` (up to 5 MB). A lock file needs its manifest in the same request. Any directory part of the file name is dropped |
 | `name` | string | no | Defaults to the first file name |
 
-Limits: at most `GRAVEYARD_MAX_FILES` files (default 10), each at most `GRAVEYARD_MAX_UPLOAD_BYTES` bytes (default 1,000,000), UTF-8 text.
-A request whose declared size exceeds `max_files x max_upload_bytes + 64 KB` is rejected before it is read. Each upload creates a
+Limits: at most `GRAVEYARD_MAX_FILES` files (default 10), each at most `GRAVEYARD_MAX_UPLOAD_BYTES` bytes (default 1,000,000; 5 MB for a lock file), UTF-8 text.
+A request whose declared size exceeds `max_files x max_upload_bytes + 5 MB + 64 KB` is rejected before it is read. Each upload creates a
 new project.
 
 ```bash
 curl -s "${AUTH[@]}" -X POST $BASE/projects/scan \
-  -F "files=@package.json" -F "files=@requirements.txt" -F "name=my-app"
+  -F "files=@package.json" -F "files=@package-lock.json" -F "files=@requirements.txt" -F "name=my-app"
 ```
 
 **Response 202**
@@ -317,7 +321,7 @@ curl -s "${AUTH[@]}" -X POST $BASE/projects/scan \
 
 | Status | Cause |
 |---|---|
-| 400 | Invalid GitHub URL; an upload file is not UTF-8; none of the uploaded files could be parsed |
+| 400 | Invalid GitHub URL; an upload file is not UTF-8; none of the uploaded manifests could be parsed; a lock file cannot be read, or was sent without its manifest |
 | 413 | Too many files, a file over the size limit, or an oversized request |
 | 415 | An uploaded file has an unsupported name |
 | 422 | Neither `repo_url` nor files given, invalid JSON, `name` not a string, or an unsupported content type |
@@ -378,7 +382,7 @@ curl -s "${AUTH[@]}" $BASE/projects/5/health
 | `confidence_avg` | integer\|null | Mean confidence of direct dependencies, rounded |
 | `coverage` | object | `{registry, repository, vulnerabilities_checked}`: how many scored packages have registry data, a known repository status, and a completed vulnerability check. Compare with `total` to see how complete the evidence is |
 | `top_risks` | DependencyRow[] | Up to 5 direct dependencies with the lowest DVI |
-| `history` | object[] | Up to the last 30 completed scans, oldest first: `{scan_id, finished_at, overall_dvi}` |
+| `history` | object[] | Up to the last 30 completed scans, oldest first: `{scan_id, finished_at, overall_dvi, model_version}`. Values from different model versions are not comparable |
 
 Errors: 404; 409 when the project has no completed scan.
 
@@ -423,7 +427,7 @@ curl -s "${AUTH[@]}" "$BASE/projects/5/graph?classification=critical"
     {"id": "root", "package_id": null, "label": "root", "ecosystem": null, "classification": null, "dvi": null,
      "direct": false, "depth": 0, "blast_radius": null},
     {"id": "42", "package_id": 42, "label": "requests", "ecosystem": "pypi", "classification": "healthy", "dvi": 91,
-     "direct": true, "depth": 1, "blast_radius": 1}
+     "resolved_version": "2.32.3", "direct": true, "depth": 1, "blast_radius": 1}
   ],
   "edges": [{"source": "root", "target": "42"}],
   "truncated": false,
@@ -534,8 +538,13 @@ package, 422 for a malformed body, 429, 502 when the registry is unavailable, 50
 
 Returns PackageDetail. Errors: 404.
 
+| Parameter | Type | Notes |
+|---|---|---|
+| `version` | string | Describe the package at this version. It must have been checked by a scan that uses it; otherwise the latest version is described. `assessed_version` in the response says which one it is |
+
 ```bash
 curl -s "${AUTH[@]}" $BASE/packages/42
+curl -s "${AUTH[@]}" "$BASE/packages/42?version=2.19.0"    # the version from a dependency row
 ```
 
 ### GET /packages/{id}/history
@@ -579,10 +588,13 @@ Alerts are created when a re-scan finds a change in a package against the projec
 
 ```json
 {"id": 3, "project_id": 5, "package_id": 42, "kind": "classification_drop",
- "message": "`left-pad` moved from Stable to At Risk (DVI 72 → 51)", "created_at": "2026-06-01T12:00:00+00:00", "read": false}
+ "message": "`left-pad` moved from Stable to At Risk (DVI 72 → 51)", "created_at": "2026-06-01T12:00:00+00:00", "read": false,
+ "resolved_version": "1.1.0"}
 ```
 
 `kind` is `classification_drop`, `deprecated`, `archived`, `new_vulnerability` or `deterioration`. `package_id` can be `null`.
+`resolved_version` is the version the project uses according to its latest completed scan. Pass it as `version` to
+`GET /packages/{id}`: the alert is about that version, and the latest one may not be affected.
 
 ### GET /notifications
 

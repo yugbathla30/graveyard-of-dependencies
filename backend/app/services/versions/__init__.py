@@ -49,6 +49,18 @@ def resolve_version(
     return pep440.max_satisfying(versions, pep440.to_specifier(c))
 
 
+def allows(ecosystem: str, constraint: str, version: str) -> Optional[bool]:
+    """Does ``constraint`` accept ``version``? None when that cannot be told (a dist-tag, unreadable input)."""
+    c = (constraint or "").strip()
+    if c in _LATEST_WORDS:
+        return True
+    if ecosystem == "npm":
+        if npm_semver.parse_version(version) is None or not npm_semver.is_range(c):
+            return None
+        return npm_semver.satisfies(version, c)
+    return pep440.allows(pep440.to_specifier(c), version)
+
+
 def is_outdated(ecosystem: str, resolved: Optional[str], latest: Optional[str]) -> Optional[bool]:
     """True when ``resolved`` is older than ``latest``; None if either is missing/invalid."""
     if not resolved or not latest:

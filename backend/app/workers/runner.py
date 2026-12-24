@@ -188,4 +188,7 @@ class JobRunner:
         async def _wait() -> None:
             while self._tasks:
                 await asyncio.gather(*list(self._tasks), return_exceptions=True)
+                # When every task has already finished, gather() returns without yielding (Python 3.12+). Yield here,
+                # so the callbacks that empty the set can run; otherwise this loop would block the process for good.
+                await asyncio.sleep(0)
         await asyncio.wait_for(_wait(), timeout)

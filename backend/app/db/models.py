@@ -142,6 +142,15 @@ class ProjectDependency(Base):
     depth: Mapped[int] = mapped_column(Integer, default=1)
     blast_radius: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     skipped_reason: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    # Health at ``resolved_version`` when the scan ran. ``Package`` holds the health of the latest version.
+    # NULL on scans made before migration 0002.
+    dvi: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    classification: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    confidence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    deterioration_level: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    vulns: Mapped[Optional[Any]] = mapped_column(JSON, nullable=True)
+    # True: resolved_version came from a lock file. False: it is the newest version the constraint allows.
+    locked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
 
 class DependencyEdge(Base):

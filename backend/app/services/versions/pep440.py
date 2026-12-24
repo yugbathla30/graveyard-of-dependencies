@@ -62,6 +62,13 @@ def _names_prerelease(spec: SpecifierSet) -> bool:
     return False
 
 
+def allows(constraint: str, version: str) -> Optional[bool]:
+    try:
+        return SpecifierSet(constraint or "").contains(Version(version), prereleases=True)
+    except (InvalidSpecifier, InvalidVersion):
+        return None
+
+
 def max_satisfying(versions: Iterable[str], constraint: str) -> Optional[str]:
     """Highest version satisfying a PEP 440 specifier; prereleases only if the specifier names one."""
     try:

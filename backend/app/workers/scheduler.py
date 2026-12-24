@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import null, select
 
 from app.db.models import Project, Scan
 from app.db.session import session_scope
@@ -15,12 +15,18 @@ log = logging.getLogger("graveyard.scheduler")
 
 
 def create_scan_for_project(session, project: Project, now: datetime) -> Scan:
-    """New queued scan for ``project``; uploads reuse the most recent stored input."""
+    """New queued scan for ``project``; uploads reuse the most recent stored input.
+
+    The input moves to the new scan instead of being copied. Only the newest scan needs it, and with daily
+    monitoring every copy of the manifests and lock files would stay in the database for good."""
     scan_input = None
     if project.source_type == "upload":
         prev = session.scalar(select(Scan).where(Scan.project_id == project.id, Scan.input.is_not(None))
                               .order_by(Scan.id.desc()).limit(1))
-        scan_input = prev.input if prev else None
+        if prev is not None:
+            scan_input = prev.input
+            if prev.status in ("completed", "partially_completed", "failed"):
+                prev.input = null()  # SQL NULL: a plain None would be stored as the JSON value null
     scan = Scan(project_id=project.id, status="queued", created_at=now, input=scan_input)
     session.add(scan)
     session.flush()

@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from fastapi import HTTPException, Request
 from sqlalchemy import func, select
 
-from app.db.models import Package, Project, ProjectDependency, Scan
+from app.db.models import Notification, Package, Project, ProjectDependency, Scan
 from app.domain import CLASSIFICATIONS
 
 STAGES = ["validating", "discovering", "parsing", "resolving", "collecting", "vulnerabilities", "scoring", "reporting"]
@@ -64,6 +64,20 @@ def latest_done_scan(session, project_id: int) -> Optional[Scan]:
                           .order_by(Scan.id.desc()).limit(1))
 
 
+def dep_health(dep: ProjectDependency, pkg: Optional[Package]) -> tuple:
+    """(dvi, classification, confidence, deterioration_level) of the version this project uses.
+
+    Scans made before per-version health was stored fall back to the package's own score."""
+    src = dep if dep.dvi is not None or pkg is None else pkg
+    return src.dvi, src.classification, src.confidence, src.deterioration_level
+
+
+def dep_vulns(dep: ProjectDependency, pkg: Optional[Package]) -> List[dict]:
+    if dep.dvi is not None:
+        return dep.vulns or []
+    return sig_vulns(pkg, dep.resolved_version or pkg.latest_version) if pkg else []
+
+
 def sig_vulns(pkg: Package, version: Optional[str]) -> List[dict]:
     sig = pkg.signals or {}
     meta = sig.get("_registry") or {}
@@ -82,7 +96,7 @@ def dependency_row(dep: ProjectDependency, pkg: Optional[Package]) -> Dict[str, 
 
     sig = (pkg.signals or {}) if pkg else {}
     latest = pkg.latest_version if pkg else None
-    version = dep.resolved_version or latest
+    dvi, classification, confidence, deterioration = dep_health(dep, pkg)
     outdated = None
     if dep.resolved_version and latest:
         try:
@@ -92,14 +106,13 @@ def dependency_row(dep: ProjectDependency, pkg: Optional[Package]) -> Dict[str, 
     return {
         "package_id": dep.package_id, "name": dep.name, "ecosystem": dep.ecosystem, "constraint": dep.constraint or "",
         "resolved_version": dep.resolved_version, "latest_version": latest, "outdated": outdated,
-        "dvi": pkg.dvi if pkg else None, "classification": pkg.classification if pkg else None,
-        "confidence": pkg.confidence if pkg else None,
-        "deterioration_level": pkg.deterioration_level if pkg else None,
+        "dvi": dvi, "classification": classification, "confidence": confidence, "deterioration_level": deterioration,
         "last_release": max_date(sig.get("release_dates")), "last_commit": sig.get("last_commit"),
-        "vuln_count": len(sig_vulns(pkg, version)) if pkg else 0,
+        "vuln_count": len(dep_vulns(dep, pkg)),
         "deprecated": bool(sig.get("deprecated")), "archived": sig.get("repo_status") == "archived",
         "direct": bool(dep.direct), "depth": dep.depth, "blast_radius": dep.blast_radius, "dep_type": dep.dep_type,
         "source_files": dep.source_files or [], "skipped_reason": dep.skipped_reason,
+        "locked": dep.locked,
     }
 
 
@@ -124,11 +137,14 @@ def summarize(rows: List[tuple]) -> Dict[str, Any]:
     counts = {c: 0 for c in CLASSIFICATIONS}
     items = []
     for d, p in rows:
-        if p is not None and p.classification in counts:
-            counts[p.classification] += 1
-        if d.direct and p is not None:
+        if p is None:
+            continue
+        dvi, classification, confidence, _ = dep_health(d, p)
+        if classification in counts:
+            counts[classification] += 1
+        if d.direct:
             sig = p.signals or {}
-            items.append((p.dvi, p.classification, p.confidence,
+            items.append((dvi, classification, confidence,
                           bool(sig.get("deprecated")) or sig.get("repo_status") in ("archived", "disabled")))
     overall = overall_dvi(items)
     return {"overall_dvi": overall, "total": len(rows), "counts": counts}
@@ -145,6 +161,21 @@ def project_out(session, project: Project) -> Dict[str, Any]:
         "monitor_interval_hours": project.monitor_interval_hours, "next_monitor_at": iso(project.next_monitor_at),
         "last_scan": scan_out(last) if last else None, "summary": summary,
     }
+
+
+def notifications_out(session, notes: Iterable[Notification]) -> List[Dict[str, Any]]:
+    """Alerts plus the version the project uses now: an alert is about that version, not about the latest one."""
+    notes = list(notes)
+    ids = {n.package_id for n in notes if n.package_id is not None}
+    versions: Dict[tuple, Optional[str]] = {}
+    if ids:
+        latest = select(func.max(Scan.id)).where(Scan.status.in_(DONE_STATUSES)).group_by(Scan.project_id)
+        q = (select(ProjectDependency.project_id, ProjectDependency.package_id, ProjectDependency.resolved_version)
+             .where(ProjectDependency.package_id.in_(ids), ProjectDependency.scan_id.in_(latest)))
+        versions = {(project, package): version for project, package, version in session.execute(q)}
+    return [{"id": n.id, "project_id": n.project_id, "package_id": n.package_id, "kind": n.kind, "message": n.message,
+             "created_at": iso(n.created_at), "read": bool(n.read),
+             "resolved_version": versions.get((n.project_id, n.package_id))} for n in notes]
 
 
 def get_project_or_404(session, project_id: int) -> Project:

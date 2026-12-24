@@ -19,7 +19,7 @@ export const downloadReport = (id: number, format: 'md' | 'json', name: string) 
 export const getScan = (id: string | number) => api.get<ScanOut>(`/scans/${id}`);
 export const getPackages = (query: Q, signal?: AbortSignal) => api.get<Paged<PackageRow>>('/packages', { query, signal });
 export const checkPackage = (ecosystem: string, name: string) => api.post<PackageDetail>('/packages/check', { ecosystem, name });
-export const getPackage = (id: string | number, signal?: AbortSignal) => api.get<PackageDetail>(`/packages/${id}`, { signal });
+export const getPackage = (id: string | number, version?: string, signal?: AbortSignal) => api.get<PackageDetail>(`/packages/${id}`, { query: { version }, signal });
 export const getPackageHistory = (id: string | number, signal?: AbortSignal) => api.get<{ items: HistoryPoint[] }>(`/packages/${id}/history`, { signal });
 export const getAlternatives = (id: string | number, signal?: AbortSignal) => api.get<AlternativesResponse>(`/packages/${id}/alternatives`, { signal });
 export const getNotifications = (unread: boolean, signal?: AbortSignal) => api.get<{ items: NotificationOut[] }>('/notifications', { query: { unread: unread ? 'true' : undefined }, signal });

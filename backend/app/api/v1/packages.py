@@ -11,8 +11,8 @@ from sqlalchemy import func, select
 
 from app.db.models import AlternativeCache, HealthSnapshot, Package, Project, ProjectDependency, Scan
 from app.db.session import session_scope
-from app.domain import CLASSIFICATIONS, ECOSYSTEMS
-from app.workers.assess import Assessor, registry_url
+from app.domain import CLASSIFICATIONS, ECOSYSTEMS, health_to_dict, signals_from_dict
+from app.workers.assess import Assessor, at_version, registry_url
 
 from .common import factory_of, iso, package_row, rate_limit, require_auth
 
@@ -31,26 +31,38 @@ class CheckIn(BaseModel):
     name: str
 
 
-def package_detail(pkg: Package, used_by: List[Dict[str, Any]]) -> Dict[str, Any]:
+def package_detail(pkg: Package, used_by: List[Dict[str, Any]], version: Optional[str] = None) -> Dict[str, Any]:
+    """Details at the latest version, or at ``version`` when a scan has already checked that one."""
+    from app.services.scoring.dvi import score
+
     sig = dict(pkg.signals or {})
     meta = sig.pop("_registry", None) or {}
+    health = pkg.health
+    assessed = pkg.latest_version
+    if version and version != pkg.latest_version and version in (meta.get("vulns") or {}):
+        s = signals_from_dict(sig)
+        at_version(s, meta, version, s.now)
+        health = health_to_dict(score(s))
+        assessed = version
+        sig.update(vulnerabilities=meta["vulns"][version], vulns_checked=True)
     sig.pop("now", None)
     vulns = sig.get("vulnerabilities") or []
     return {
         "id": pkg.id, "ecosystem": pkg.ecosystem, "name": pkg.display_name, "description": pkg.description,
-        "latest_version": pkg.latest_version, "repo_url": pkg.repo_url,
+        "latest_version": pkg.latest_version, "assessed_version": assessed, "repo_url": pkg.repo_url,
         "registry_url": registry_url(pkg.ecosystem, pkg.display_name), "license": sig.get("license"),
-        "health": pkg.health, "signals": sig, "vulnerabilities": vulns, "fetched_at": iso(pkg.fetched_at),
+        "health": health, "signals": sig, "vulnerabilities": vulns, "fetched_at": iso(pkg.fetched_at),
         "fetch_error": pkg.fetch_error, "partial": bool(meta.get("partial")), "used_by": used_by,
     }
 
 
 def used_by(session, package_id: int) -> List[Dict[str, Any]]:
     latest = select(func.max(Scan.id)).where(Scan.status.in_(("completed", "partially_completed"))).group_by(Scan.project_id)
-    q = (select(Project.id, Project.name).join(ProjectDependency, ProjectDependency.project_id == Project.id)
+    q = (select(Project.id, Project.name, ProjectDependency.resolved_version, ProjectDependency.dvi)
+         .join(ProjectDependency, ProjectDependency.project_id == Project.id)
          .where(ProjectDependency.package_id == package_id, ProjectDependency.scan_id.in_(latest))
          .distinct().order_by(Project.name))
-    return [{"project_id": i, "name": n} for i, n in session.execute(q)]
+    return [{"project_id": i, "name": n, "resolved_version": v, "dvi": d} for i, n, v, d in session.execute(q)]
 
 
 def _valid_name(ecosystem: str, name: str) -> bool:
@@ -77,7 +89,7 @@ async def check_package(body: CheckIn, request: Request) -> Dict[str, Any]:
     async def work() -> None:
         await a.load_many([st])
         if st.usable:
-            st.resolved = a.resolve(st, "")
+            st.resolved = a.resolve(st)
         await a.assess([st])
 
     ctx.flights.hold()
@@ -132,12 +144,13 @@ async def leaderboard(
 
 
 @router.get("/packages/{package_id}")
-async def get_package(package_id: int, request: Request) -> Dict[str, Any]:
+async def get_package(package_id: int, request: Request,
+                      version: Optional[str] = Query(None, max_length=100)) -> Dict[str, Any]:
     with session_scope(factory_of(request)) as s:
         pkg = s.get(Package, package_id)
         if pkg is None:
             raise HTTPException(404, "Package not found.")
-        return package_detail(pkg, used_by(s, pkg.id))
+        return package_detail(pkg, used_by(s, pkg.id), version)
 
 
 @router.get("/packages/{package_id}/history")
@@ -223,7 +236,7 @@ async def _compute_alternatives(request: Request, target: Dict[str, Any]) -> Lis
         await a.load_many(states)
         for st in states:
             if st.usable:
-                st.resolved = a.resolve(st, "")
+                st.resolved = a.resolve(st)
         await a.assess([st for st in states if st.usable])
     finally:
         ctx.flights.release()

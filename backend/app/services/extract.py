@@ -4,21 +4,23 @@ No I/O. Every function tolerates missing/odd fields: missing data becomes ``None
 
 GitHub GraphQL contract with the provider: the repository selection set must come from
 ``github_repo_fields(now)`` so that the aliases (``openIssues``, ``openPrs``, ``closedIssues``,
-``mergedPrs``, ``mentionable``, ``recentCount``, ``priorCount``, ``recentCommits``, ``priorCommits``,
-``lastCommit``, ``recentIssues``) match what ``github_graphql_extract`` reads.
+``mergedPrs``, ``mentionable``, ``recentIssues``, ``recentCommits``, ``priorCommits``) match what
+``github_missing`` and ``github_graphql_extract`` read.
 """
 from __future__ import annotations
 
 import re
 import statistics
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from packaging.requirements import Requirement
 from packaging.version import InvalidVersion, Version
 
 from app.core.security import extract_github_repo
 from app.domain import Vulnerability
+from app.services.bots import is_bot
+from app.services.cvss import severity_from_vector
 from app.services.normalize import normalize_name
 from app.services.versions import npm_semver
 
@@ -249,7 +251,31 @@ def pypi_extract(doc: dict, now: datetime) -> Dict[str, Any]:
         "requires": requires,
     }
     out.update(_repo_result(*preferred, *others, _s(info.get("home_page"))))
+    if out["repo"] is None:
+        out.update(_repo_result(_repo_in_readme(info.get("name"), info.get("description"))))
     return out
+
+
+_GITHUB_LINK_RE = re.compile(r"github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)", re.IGNORECASE)
+
+
+def _repo_in_readme(name: Any, text: Any) -> Optional[str]:
+    """The repository named after the package, when the README links to exactly one.
+
+    About one in ten popular PyPI packages gives no repository in its metadata, only a documentation site.
+    READMEs link to all kinds of projects, so the name must match and there must be no second candidate."""
+    def key(s: str) -> str:
+        return re.sub(r"[-_.]", "", s.lower())
+
+    if not isinstance(name, str) or not isinstance(text, str):
+        return None
+    wanted = {pre + key(name) + post for pre, post in (("", ""), ("python", ""), ("py", ""), ("", "python"))}
+    found: Dict[Tuple[str, str], str] = {}
+    for owner, repo in _GITHUB_LINK_RE.findall(text):
+        repo = re.sub(r"\.git$", "", repo.rstrip("."))
+        if key(repo) in wanted:
+            found.setdefault((owner.lower(), repo.lower()), f"https://github.com/{owner}/{repo}")
+    return next(iter(found.values())) if len({owner for owner, _ in found}) == 1 else None
 
 
 # ================================================================== GitHub
@@ -271,27 +297,96 @@ def _iso_z(d: datetime) -> str:
     return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def github_repo_fields(now: datetime) -> str:
-    """GraphQL selection set for one ``repository(...)`` node, matching ``github_graphql_extract``."""
+SAMPLE = 100  # GitHub's maximum page size
+
+# What is asked about one repository, in two parts that can also be requested on their own, with the
+# top-level names each part uses in the answer.
+GITHUB_PARTS: Dict[str, Tuple[str, ...]] = {
+    "issues": ("openIssues", "openPrs", "closedIssues", "mergedPrs", "mentionable", "recentIssues"),
+    "commits": ("defaultBranchRef",),
+}
+
+
+def github_repo_fields(now: datetime, parts: Iterable[str] = tuple(GITHUB_PARTS)) -> str:
+    """GraphQL selection set for one ``repository(...)`` node, matching ``github_graphql_extract``.
+
+    Lists are requested together with their ``totalCount``, so ``github_missing`` can tell an empty list
+    from one that GitHub left out."""
     s1, s2 = _iso_z(now - 365 * _DAY), _iso_z(now - 730 * _DAY)
-    commit = "nodes { committedDate author { name user { login } } }"
-    return (
-        "isArchived isDisabled stargazerCount\n"
-        "openIssues: issues(states: OPEN) { totalCount }\n"
-        "openPrs: pullRequests(states: OPEN) { totalCount }\n"
-        f'closedIssues: issues(states: CLOSED, filterBy: {{since: "{s1}"}}) {{ totalCount }}\n'
-        "mergedPrs: pullRequests(states: MERGED, last: 50) { nodes { mergedAt } }\n"
-        "mentionable: mentionableUsers { totalCount }\n"
-        "defaultBranchRef { target { ... on Commit {\n"
-        f'  recentCount: history(since: "{s1}") {{ totalCount }}\n'
-        f'  priorCount: history(since: "{s2}", until: "{s1}") {{ totalCount }}\n'
-        f'  recentCommits: history(first: 100, since: "{s1}") {{ {commit} }}\n'
-        f'  priorCommits: history(first: 100, since: "{s2}", until: "{s1}") {{ {commit} }}\n'
-        "  lastCommit: history(first: 1) { nodes { committedDate } }\n"
-        "} } }\n"
-        "recentIssues: issues(last: 30) { nodes { createdAt closedAt author { login } "
-        "comments(first: 5) { nodes { createdAt author { login } } } } }"
-    )
+    commits = "totalCount nodes { committedDate author { name user { login } } }"
+    newest = "orderBy: {field: UPDATED_AT, direction: DESC}"
+    fields = {
+        "issues": (
+            "openIssues: issues(states: OPEN) { totalCount }\n"
+            "openPrs: pullRequests(states: OPEN) { totalCount }\n"
+            # ``since`` filters on the last *update*, so closedAt is read to count issues closed in the window.
+            f'closedIssues: issues(states: CLOSED, first: {SAMPLE}, filterBy: {{since: "{s1}"}}, {newest}) '
+            "{ totalCount nodes { closedAt } }\n"
+            f"mergedPrs: pullRequests(states: MERGED, first: {SAMPLE}, {newest}) "
+            "{ totalCount nodes { mergedAt updatedAt } }\n"
+            "mentionable: mentionableUsers { totalCount }\n"
+            "recentIssues: issues(last: 30) { totalCount nodes { createdAt closedAt author { __typename login } "
+            "comments(first: 5) { totalCount nodes { createdAt author { __typename login } } } } }"
+        ),
+        "commits": (
+            "defaultBranchRef { target { ... on Commit {\n"
+            "  committedDate\n"
+            f'  recentCommits: history(first: {SAMPLE}, since: "{s1}") {{ {commits} }}\n'
+            f'  priorCommits: history(first: {SAMPLE}, since: "{s2}", until: "{s1}") {{ {commits} }}\n'
+            "} } }"
+        ),
+    }
+    return "\n".join(["nameWithOwner isArchived isDisabled stargazerCount"] + [fields[p] for p in fields if p in set(parts)])
+
+
+def github_parts_at(path: List[Any]) -> Set[str]:
+    """The parts an error path inside a repository node belongs to (all of them when it does not say)."""
+    return {p for p, names in GITHUB_PARTS.items() if path and path[0] in names} or set(GITHUB_PARTS)
+
+
+def _nodes(conn: Any) -> Optional[List[Any]]:
+    """The entries of a list, or None when GitHub did not send them: an empty list next to a total above zero
+    does not mean that there is nothing."""
+    conn = _dict(conn)
+    nodes = conn.get("nodes")
+    if not isinstance(nodes, list) or (not nodes and (_int(conn.get("totalCount")) or 0) > 0):
+        return None
+    return nodes
+
+
+def _cut(conn: Any) -> bool:
+    nodes = _nodes(conn)
+    return nodes is None or _int(_dict(conn).get("totalCount")) is None or any(not isinstance(n, dict) for n in nodes)
+
+
+def _unsigned(commit: dict) -> bool:
+    author = _dict(commit.get("author"))
+    return not _s(author.get("name")) and not _dict(author.get("user")).get("login")
+
+
+def github_missing(node: Any, now: datetime, parts: Iterable[str] = tuple(GITHUB_PARTS)) -> Set[str]:
+    """The parts of a ``repository`` node that GitHub did not answer in full.
+
+    GitHub cuts a query short when it takes too much effort. The status is still 200 and most of the answer
+    is fine, but some fields are null and some lists are empty. Taking those at face value would read
+    "nobody committed" into a busy repository."""
+    node, out = _dict(node), set()
+    if "commits" in parts:  # strict, because the REST API can give a second opinion on commits
+        target = _dict(_dict(node.get("defaultBranchRef")).get("target"))
+        windows = [target.get("recentCommits"), target.get("priorCommits")]
+        head = parse_iso(target.get("committedDate"))
+        if head is None or any(_cut(w) for w in windows):
+            out.add("commits")
+        elif any(len(w["nodes"]) < min(w["totalCount"], SAMPLE) or any(_unsigned(c) for c in w["nodes"]) for w in windows):
+            out.add("commits")
+        elif head > now - 365 * _DAY and not windows[0]["nodes"]:  # the newest commit itself is missing
+            out.add("commits")
+    if "issues" in parts:
+        lists = [node.get(k) for k in ("closedIssues", "mergedPrs", "recentIssues")]
+        if any(_count(node, k) is None for k in ("openIssues", "openPrs")) or any(_cut(x) for x in lists) \
+                or any(_cut(i.get("comments")) for i in lists[2]["nodes"]):
+            out.add("issues")
+    return out
 
 
 def _count(node: dict, key: str) -> Optional[int]:
@@ -302,14 +397,25 @@ def _login(a: Any) -> Optional[str]:
     return _s(_dict(a).get("login"))
 
 
+def _is_bot_actor(a: Any) -> bool:
+    return _dict(a).get("__typename") == "Bot" or is_bot(_login(a) or "")
+
+
+ISSUE_RESPONSE_WINDOW = 730 * _DAY
+
+
 def compute_issue_response(issues: List[dict], now: datetime) -> Optional[float]:
-    """Median days to first response. See docs/DESIGN.md (open+unanswered issues count only after 30 days)."""
+    """Median days to first response. See docs/DESIGN.md (open+unanswered issues count only after 30 days).
+
+    Issues older than two years say nothing about how the project responds today, so they are ignored:
+    otherwise a dormant repository is credited with the quick replies it gave long ago. Issues opened by
+    bots and automated replies are ignored too."""
     vals: List[float] = []
     for it in issues or []:
         if not isinstance(it, dict):
             continue
         created = parse_iso(it.get("createdAt"))
-        if created is None:
+        if created is None or now - created > ISSUE_RESPONSE_WINDOW or _is_bot_actor(it.get("author")):
             continue
         author = _login(it.get("author"))
         comments = it.get("comments")
@@ -320,7 +426,7 @@ def compute_issue_response(issues: List[dict], now: datetime) -> Optional[float]
             if not isinstance(c, dict):
                 continue
             at = parse_iso(c.get("createdAt"))
-            if at is not None and _login(c.get("author")) != author:
+            if at is not None and _login(c.get("author")) != author and not _is_bot_actor(c.get("author")):
                 replies.append(at)
         closed = parse_iso(it.get("closedAt"))
         if replies:
@@ -335,48 +441,115 @@ def compute_issue_response(issues: List[dict], now: datetime) -> Optional[float]
     return float(statistics.median(vals)) if vals else None
 
 
-def _authors(nodes: Any, getter) -> Optional[Dict[str, int]]:
+def _authors(nodes: Any, getter) -> Tuple[Optional[Dict[str, int]], Optional[int]]:
+    """-> (person -> commits, number of automated commits)."""
     if not isinstance(nodes, list):
-        return None
+        return None, None
     out: Dict[str, int] = {}
+    bots = 0
     for n in nodes:
         k = getter(_dict(n))
-        out[k] = out.get(k, 0) + 1
-    return out
+        if is_bot(k):
+            bots += 1
+        else:
+            out[k] = out.get(k, 0) + 1
+    return out, bots
 
 
-def github_graphql_extract(repo_node: Optional[dict], now: datetime) -> Dict[str, Any]:
-    """Repo signals from one GraphQL ``repository`` node (see ``github_repo_fields``)."""
+def _last_human(windows: Iterable[Any], getter, date) -> Optional[datetime]:
+    """Newest commit by a person across the commit windows (newest window first)."""
+    for nodes in windows:
+        found = [d for n in _list(nodes) if not is_bot(getter(_dict(n))) and (d := date(_dict(n))) is not None]
+        if found:
+            return max(found)
+    return None
+
+
+def _closed_in_window(conn: dict, now: datetime) -> Tuple[Optional[int], bool]:
+    """-> (issues closed in the last 365 days, is it an estimate).
+
+    ``totalCount`` covers closed issues *updated* in the window (someone commenting on an old issue is
+    enough), so only the share that was really closed in the window is counted."""
+    total, nodes = _int(conn.get("totalCount")), _nodes(conn)
+    if total is None or nodes is None:
+        return None, False
+    cutoff = now - 365 * _DAY
+    n = sum(1 for x in nodes if (t := parse_iso(_dict(x).get("closedAt"))) is not None and t >= cutoff)
+    if total <= len(nodes):
+        return n, False
+    return round(total * n / len(nodes)), True
+
+
+def _merged_in_window(conn: dict, now: datetime) -> Tuple[Optional[int], bool]:
+    """-> (pull requests merged in the last 365 days, is it an estimate).
+
+    The nodes are the most recently *updated* merged PRs. A PR is updated when it is merged, so every PR
+    merged after the oldest update in the sample is in the sample. When the sample does not reach back a
+    full year, that complete stretch gives the merge rate, which is scaled to 365 days."""
+    nodes = _nodes(conn)
+    if nodes is None:
+        return None, False
+    cutoff = now - 365 * _DAY
+    merged = [t for x in nodes if (t := parse_iso(_dict(x).get("mergedAt"))) is not None]
+    n = sum(1 for t in merged if t >= cutoff)
+    total = _int(conn.get("totalCount"))
+    updated = [t for x in nodes if (t := parse_iso(_dict(x).get("updatedAt"))) is not None]
+    if len(nodes) < SAMPLE or (total is not None and total <= len(nodes)) or not updated or min(updated) < cutoff:
+        return n, False
+    since = min(updated)
+    covered = sum(1 for t in merged if t >= since)
+    if covered >= 10:  # too few merges in the covered stretch would make the rate meaningless
+        days = max((now - since) / _DAY, 1.0)
+        n = max(n, round(covered * 365 / days))
+    return (min(n, total) if total is not None else n), True
+
+
+def github_graphql_extract(repo_node: Optional[dict], now: datetime, missing: Iterable[str] = ()) -> Dict[str, Any]:
+    """Repo signals from one GraphQL ``repository`` node (see ``github_repo_fields``).
+
+    ``missing`` names parts to leave out because GitHub did not answer them in full (``github_missing``)."""
     if not isinstance(repo_node, dict):
         return {"repo_status": "not_found"}
-    n = repo_node
+    left_out = {name for p in missing for name in GITHUB_PARTS[p]}
+    n = {k: v for k, v in repo_node.items() if k not in left_out}
     target = _dict(_dict(n.get("defaultBranchRef")).get("target"))
 
     def gql_author(c: dict) -> str:
         a = _dict(c.get("author"))
         return _author_key(_dict(a.get("user")).get("login"), a.get("name"))
 
-    last_nodes = _list(_dict(target.get("lastCommit")).get("nodes"))
-    merged = _dict(n.get("mergedPrs")).get("nodes")
-    merged_count = None
-    if isinstance(merged, list):
-        cutoff = now - 365 * _DAY
-        merged_count = sum(1 for m in merged if (t := parse_iso(_dict(m).get("mergedAt"))) is not None and t >= cutoff)
-    issues = _dict(n.get("recentIssues")).get("nodes")
+    merged_count, merged_est = _merged_in_window(_dict(n.get("mergedPrs")), now)
+    closed_count, closed_est = _closed_in_window(_dict(n.get("closedIssues")), now)
+    issues = _nodes(n.get("recentIssues"))
+    recent_nodes = _nodes(target.get("recentCommits"))
+    prior_nodes = _nodes(target.get("priorCommits"))
+    recent, recent_bots = _authors(recent_nodes, gql_author)
+    prior, prior_bots = _authors(prior_nodes, gql_author)
+    recent_total = _count(target, "recentCommits")
+    sampled = isinstance(recent_nodes, list) and recent_total is not None and recent_total > len(recent_nodes)
     return {
         "repo_status": _status(n, "isArchived", "isDisabled"),
+        "repo_name": _s(n.get("nameWithOwner")),
         "stars": _int(n.get("stargazerCount")),
-        "last_commit": parse_iso(_dict(last_nodes[0]).get("committedDate")) if last_nodes else None,
-        "commits_last_365d": _count(target, "recentCount"),
-        "commits_prev_365d": _count(target, "priorCount"),
-        "commit_authors_recent": _authors(_dict(target.get("recentCommits")).get("nodes"), gql_author),
-        "commit_authors_prior": _authors(_dict(target.get("priorCommits")).get("nodes"), gql_author),
+        "last_commit": parse_iso(target.get("committedDate")),
+        "commits_last_365d": recent_total,
+        "commits_prev_365d": _count(target, "priorCommits"),
+        "commit_authors_recent": recent,
+        "commit_authors_prior": prior,
+        "bot_commits_recent": recent_bots,
+        "bot_commits_prior": prior_bots,
+        # With a sampled recent window the gap between the windows is unseen, so do not look past it.
+        "last_human_commit": _last_human([recent_nodes] if sampled else [recent_nodes, prior_nodes], gql_author,
+                                         lambda c: parse_iso(c.get("committedDate"))),
+        "recent_authors_sampled": sampled,
         "contributors_count": _count(n, "mentionable"),
         "open_issues": _count(n, "openIssues"),
         "open_prs": _count(n, "openPrs"),
-        "closed_issues_last_365d": _count(n, "closedIssues"),
+        "open_items": None,  # known separately
+        "closed_issues_last_365d": closed_count,
         "merged_prs_last_365d": merged_count,
-        "median_issue_response_days": compute_issue_response(issues, now) if isinstance(issues, list) else None,
+        "estimated": [k for k, e in (("closed_issues_last_365d", closed_est), ("merged_prs_last_365d", merged_est)) if e],
+        "median_issue_response_days": compute_issue_response(issues, now) if issues is not None else None,
     }
 
 
@@ -399,15 +572,29 @@ def github_rest_extract(repo: dict, commits_recent: list, commits_prior: list, n
         return [d for d in (commit_date(c) for c in _list(commits)) if d is not None]
 
     all_dates = dates(commits_recent) or dates(commits_prior)
+    recent, recent_bots = _authors(commits_recent, rest_author)
+    prior, prior_bots = _authors(commits_prior, rest_author)
+    # One page was requested per window, so a full page means "at least this many".
+    full = [k for k, c in (("commits_last_365d", commits_recent), ("commits_prev_365d", commits_prior))
+            if isinstance(c, list) and len(c) >= SAMPLE]
+    sampled = "commits_last_365d" in full
     return {
         "repo_status": _status(repo, "archived", "disabled"),
+        "repo_name": _s(repo.get("full_name")),
         "stars": _int(repo.get("stargazers_count")),
         "last_commit": max(all_dates) if all_dates else None,
         "commits_last_365d": len(commits_recent) if isinstance(commits_recent, list) else None,
         "commits_prev_365d": len(commits_prior) if isinstance(commits_prior, list) else None,
-        "commit_authors_recent": _authors(commits_recent, rest_author),
-        "commit_authors_prior": _authors(commits_prior, rest_author),
+        "commit_authors_recent": recent,
+        "commit_authors_prior": prior,
+        "bot_commits_recent": recent_bots,
+        "bot_commits_prior": prior_bots,
+        "last_human_commit": _last_human([commits_recent] if sampled else [commits_recent, commits_prior],
+                                         rest_author, commit_date),
+        "recent_authors_sampled": sampled,
+        "estimated": full,
         "contributors_count": None,
+        "open_items": _int(repo.get("open_issues_count")),
         "open_issues": None,
         "open_prs": None,
         "closed_issues_last_365d": None,
@@ -430,8 +617,64 @@ def _version_sort_key(eco: str, v: str):
         return (1, (), v)
 
 
-def osv_extract(vuln: dict, ecosystem: str, name: str) -> Vulnerability:
-    """Convert one OSV record to ``Vulnerability`` for a given package."""
+def _first_fix(fixed: List[str], eco: str, version: Optional[str]) -> Optional[str]:
+    """Lowest fixed version above ``version``: each maintained release line usually gets its own fix."""
+    if not fixed:
+        return None
+    ordered = sorted(fixed, key=lambda v: _version_sort_key(eco, v))
+    if version:
+        cur = _version_sort_key(eco, version)
+        if cur[0] == 0:
+            return next((v for v in ordered if (k := _version_sort_key(eco, v))[0] == 0 and k > cur), None)
+    return ordered[0]
+
+
+def _osv_severity(vuln: dict, vid: str) -> str:
+    if vid.startswith("MAL-"):  # OSV's malicious-package reports carry no severity of their own
+        return "critical"
+    raw = _dict(vuln.get("database_specific")).get("severity")
+    known = _SEVERITY.get(raw.strip().lower()) if isinstance(raw, str) else None
+    if known:
+        return known
+    # PyPA and other databases publish a CVSS vector instead of a label.
+    vectors = [s for s in (_dict(x).get("score") for x in _list(vuln.get("severity"))) if isinstance(s, str)]
+    return next((sev for sev in map(severity_from_vector, vectors) if sev), "unknown")
+
+
+def merge_duplicate_vulns(vulns: List[Vulnerability]) -> List[Vulnerability]:
+    """Collapse records that describe the same flaw (GHSA and PYSEC entries for one CVE) into one."""
+    groups: List[Tuple[set, List[Vulnerability]]] = []
+    for v in vulns:
+        ids, members = {v.id, *v.aliases}, [v]
+        rest = []
+        for g_ids, g_members in groups:
+            if g_ids & ids:
+                ids |= g_ids
+                members = g_members + members
+            else:
+                rest.append((g_ids, g_members))
+        groups = rest + [(ids, members)]
+    order = {v.id: i for i, v in enumerate(vulns)}
+    rank = {"critical": 4, "high": 3, "moderate": 2, "low": 1, "unknown": 0}
+    out: List[Vulnerability] = []
+    for ids, members in groups:
+        # GitHub's advisories are reviewed and carry a severity, so prefer them as the visible record.
+        members.sort(key=lambda v: (not v.id.startswith("MAL-"), not v.id.startswith("GHSA-"), order[v.id]))
+        best = members[0]
+        out.append(Vulnerability(
+            id=best.id,
+            summary=next((m.summary for m in members if m.summary), ""),
+            severity=max((m.severity for m in members), key=lambda s: rank.get(s, 0)),
+            aliases=sorted(ids - {best.id}),
+            fixed_in=next((m.fixed_in for m in members if m.fixed_in), None),
+            url=best.url,
+        ))
+    out.sort(key=lambda v: min(order[i] for i in {v.id, *v.aliases} if i in order))
+    return out
+
+
+def osv_extract(vuln: dict, ecosystem: str, name: str, version: Optional[str] = None) -> Vulnerability:
+    """Convert one OSV record to ``Vulnerability`` for a given package (at ``version``, when known)."""
     vuln = _dict(vuln)
     eco = (ecosystem or "").lower()
     try:
@@ -451,14 +694,15 @@ def osv_extract(vuln: dict, ecosystem: str, name: str) -> Vulnerability:
         except ValueError:
             continue
         for rng in _list(_dict(aff).get("ranges")):
+            if str(_dict(rng).get("type", "")).upper() == "GIT":
+                continue  # commit hashes, not versions anyone can install
             for ev in _list(_dict(rng).get("events")):
                 f = _s(_dict(ev).get("fixed"))
                 if f:
                     fixed.append(f)
 
-    raw_sev = _dict(vuln.get("database_specific")).get("severity")
-    severity = _SEVERITY.get(raw_sev.strip().lower(), "unknown") if isinstance(raw_sev, str) else "unknown"
     vid = _s(vuln.get("id")) or ""
+    severity = _osv_severity(vuln, vid)
     url = None
     for ref in _list(vuln.get("references")):
         ref = _dict(ref)
@@ -470,6 +714,6 @@ def osv_extract(vuln: dict, ecosystem: str, name: str) -> Vulnerability:
         summary=vuln.get("summary") if isinstance(vuln.get("summary"), str) else "",
         severity=severity,
         aliases=[a for a in _list(vuln.get("aliases")) if isinstance(a, str)],
-        fixed_in=min(fixed, key=lambda v: _version_sort_key(eco, v)) if fixed else None,
+        fixed_in=_first_fix(fixed, eco, version),
         url=url or f"https://osv.dev/vulnerability/{vid}",
     )

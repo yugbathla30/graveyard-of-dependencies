@@ -9,10 +9,10 @@ deprecated package never reads as "none".
 """
 from __future__ import annotations
 
-import statistics
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from app.domain import DeteriorationResult, Finding, PackageSignals
+from app.services.cadence import release_gaps, typical_gap
 
 _DAY = 86400.0
 _EPS = 1e-9
@@ -26,8 +26,8 @@ def _release_drought(s: PackageSignals) -> Optional[Finding]:
     dates = sorted(s.release_dates)
     if len(dates) < 5:
         return None
-    intervals = [(b - a).total_seconds() / _DAY for a, b in zip(dates, dates[1:])]
-    baseline = max(statistics.median(intervals[:-2]), 14.0)
+    intervals = release_gaps(dates)
+    baseline = max(typical_gap(intervals[:-2]) or 0.0, 14.0)
     gap = (s.now - dates[-1]).total_seconds() / _DAY
     recent = max(sum(intervals[-2:]) / 2, gap)
     if gap > 6 * baseline and gap > 365:
@@ -43,9 +43,22 @@ def _release_drought(s: PackageSignals) -> Optional[Finding]:
     )
 
 
+def _people_only(total: int, authors: Optional[Dict[str, int]], bots: Optional[int]) -> Tuple[int, str]:
+    """-> (commits by people, "about " when that is the share of a sample applied to the total)."""
+    people = sum((authors or {}).values())
+    if not bots:
+        return total, ""
+    return int(total * people / (people + bots) + 0.5), "about " if people + bots < total else ""
+
+
 def _commit_decline(s: PackageSignals) -> Optional[Finding]:
     prev, cur = s.commits_prev_365d, s.commits_last_365d
-    if prev is None or cur is None or prev < 10:
+    if prev is None or cur is None:
+        return None
+    raw = (prev, cur)
+    prev, about_prev = _people_only(prev, s.commit_authors_prior, s.bot_commits_prior)
+    cur, about_cur = _people_only(cur, s.commit_authors_recent, s.bot_commits_recent)
+    if prev < 10:
         return None
     if cur == 0:
         sev = 3
@@ -53,10 +66,15 @@ def _commit_decline(s: PackageSignals) -> Optional[Finding]:
         sev = 2
     else:
         return None
-    return Finding("commit_decline", sev, f"Commits fell from {prev} in the earlier 12 months to {cur} in the last 12 months.")
+    least = "at least " if "commits_prev_365d" in s.estimated else about_prev
+    what = "Commits by people" if (prev, cur) != raw else "Commits"
+    return Finding("commit_decline", sev,
+                   f"{what} fell from {least}{prev} in the earlier 12 months to {about_cur}{cur} in the last 12 months.")
 
 
 def _maintainer_disappearance(s: PackageSignals) -> Optional[Finding]:
+    if s.recent_authors_sampled:
+        return None  # someone missing from the newest commits may well have committed earlier in the year
     prior = s.commit_authors_prior or {}
     core = [a for a, n in prior.items() if n >= 5]
     if not core:
@@ -101,7 +119,7 @@ def _community_backlog(s: PackageSignals) -> Optional[Finding]:
     op, merged = s.open_prs, s.merged_prs_last_365d
     if op is None or merged is None or op < 10 or merged >= 0.2 * op - _EPS:
         return None
-    return Finding("community_backlog", 1, f"{op} pull requests are open while only {merged} were merged in the last 12 months.")
+    return Finding("community_backlog", 1, f"{op} pull requests are open while only {'about ' if 'merged_prs_last_365d' in s.estimated else ''}{merged} were merged in the last 12 months.")
 
 
 def _slow_response(s: PackageSignals) -> Optional[Finding]:

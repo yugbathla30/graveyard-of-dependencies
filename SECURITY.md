@@ -23,7 +23,7 @@ The full description is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#7-securit
 - **Outbound requests.** The service contacts five fixed hosts only (`registry.npmjs.org`, `pypi.org`, `api.github.com`, `raw.githubusercontent.com`, `api.osv.dev`), over HTTPS on port 443 with no userinfo. Redirects are followed only
   for `GET`, only to the same host, and at most 3 times. Users cannot choose a host.
 - **Repository URLs.** Only `github.com` and `www.github.com` references are accepted, with strict owner and repository patterns. Other schemes, userinfo, ports, IP literals, whitespace, control characters and encoded characters are rejected before any network call.
-- **No code execution.** Uploaded and fetched manifests are parsed as text. Nothing is installed, imported or run.
+- **No code execution.** Uploaded and fetched manifests and lock files are parsed as text. Nothing is installed, imported or run.
 - **Bounded input.** Uploads are limited in file count and size, manifests over 2 MB are rejected, upstream responses have size caps, and scan and graph sizes are capped.
 - **Optional API token.** When `GRAVEYARD_API_TOKEN` is set, every `/api/v1` route except `GET /api/v1/health` needs `Authorization: Bearer <token>`, compared in constant time. The interactive API docs are disabled while it is set.
   There are no user accounts or per-user permissions.

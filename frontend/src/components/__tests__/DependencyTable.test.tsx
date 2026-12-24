@@ -15,12 +15,18 @@ describe('DependencyTable', () => {
     navigate('/projects/1?tab=deps');
     render(<DependencyTable rows={rows} total={3} page={1} pageSize={50} />);
     expect(screen.getAllByRole('row')).toHaveLength(4);
-    expect(screen.getByRole('link', { name: 'express' })).toHaveAttribute('href', '/packages/1');
+    expect(screen.getByRole('link', { name: 'express' })).toHaveAttribute('href', '/packages/1?version=4.18.2');
     expect(screen.getByText('Healthy')).toBeInTheDocument();
     expect(screen.getByText('Dormant')).toBeInTheDocument();
     expect(screen.getByText('Deprecated')).toBeInTheDocument();
     expect(screen.getByText(/outdated/i)).toBeInTheDocument();
     expect(screen.getByText('2 vulnerabilities')).toBeInTheDocument();
+  });
+
+  it('says whether the version comes from a lock file or is assumed', () => {
+    render(<DependencyTable rows={[row({ name: 'a', locked: true }), row({ name: 'b', locked: false }), row({ name: 'c' })]} total={3} page={1} pageSize={50} />);
+    const titles = screen.getAllByText('4.18.2').map((e) => e.closest('td')!.title);
+    expect(titles).toEqual(['From the lock file. Constraint ^4.18.0', 'Newest version that ^4.18.0 allows (no lock file)', 'Constraint ^4.18.0']);
   });
 
   it('shows skipped dependencies greyed with the reason and no link', () => {
@@ -46,7 +52,7 @@ describe('DependencyTable', () => {
 
   it('marks non-sortable columns as plain headers', () => {
     render(<DependencyTable rows={rows} total={3} page={1} pageSize={50} />);
-    expect(screen.queryByRole('button', { name: /^Installed/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Version/ })).toBeNull();
     expect(screen.getByRole('button', { name: /^Package/ })).toBeInTheDocument();
   });
 

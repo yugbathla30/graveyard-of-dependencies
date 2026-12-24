@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import gzip
+import json
+import zlib
+
 import httpx
 import pytest
 import respx
 
-from app.services.providers.base import NotFound
+from app.services.providers.base import NotFound, ProviderError, ResponseTooLarge
 from app.services.providers.http import HttpClient
 from app.services.providers.npm import NpmProvider
+from app.services.providers.pypi import PypiProvider
 
 
 @pytest.fixture
@@ -65,3 +70,71 @@ async def test_search(npm):
     assert [p["name"] for p in out] == ["got"]
     q = route.calls[0].request.url.params
     assert q["text"] == "keywords:http" and q["size"] == "10"
+
+
+@respx.mock
+async def test_a_big_record_keeps_its_history_but_not_its_weight(npm):
+    """``vite``, ``next`` and ``prisma`` are over 30 MB. They used to be reduced to their latest version."""
+    filler = {"dist": {"signatures": "x" * 60_000}}
+    versions = {f"1.{i}.0": {"version": f"1.{i}.0", "dependencies": {"esbuild": f"^0.{i}.0"}, **filler} for i in range(100)}
+    doc = {"name": "vite", "dist-tags": {"latest": "1.99.0"}, "versions": versions, "time": {v: "2026-01-01T00:00:00Z" for v in versions}}
+    respx.get("https://registry.npmjs.org/vite").respond(200, json=doc)
+    got = await npm.fetch("vite")
+    assert "_partial" not in got and len(got["versions"]) == len(got["time"]) == 100
+    assert got["versions"]["1.7.0"] == {"version": "1.7.0", "dependencies": {"esbuild": "^0.7.0"}}
+
+
+def packed(doc, encoding="gzip") -> httpx.Response:
+    raw = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
+    return httpx.Response(200, headers={"content-encoding": encoding}, content=gzip.compress(raw) if encoding == "gzip" else zlib.compress(raw))
+
+
+@respx.mock
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+async def test_records_stay_compressed_until_they_are_read(npm, encoding):
+    versions = {f"1.{i}.0": {"version": f"1.{i}.0", "dependencies": {"esbuild": "^0.21.0"}, "readme": f"é{i}" * 5000} for i in range(300)}
+    route = respx.get("https://registry.npmjs.org/vite").mock(return_value=packed({"name": "vite", "versions": versions}, encoding))
+    got = await npm.fetch("vite")
+    assert route.calls[0].request.headers["accept-encoding"] == "gzip"
+    assert list(got["versions"]) == list(versions) and got["versions"]["1.299.0"] == {"version": "1.299.0", "dependencies": {"esbuild": "^0.21.0"}}
+    ranges = {id(v["dependencies"]["esbuild"]) for v in got["versions"].values()}
+    assert len(ranges) == 1  # one text, not three hundred equal ones
+
+
+@respx.mock
+async def test_the_size_limit_counts_unpacked_bytes():
+    http = HttpClient(sleep=lambda s: _noop())
+    npm = NpmProvider(http, max_bytes=1_000_000)
+    raw = b'{"name": "' + b"a" * 5_000_000 + b'"}'
+    assert len(gzip.compress(raw)) < 10_000
+    bomb = packed(raw)
+    respx.get("https://registry.npmjs.org/bomb").mock(return_value=bomb)
+    respx.get("https://registry.npmjs.org/bomb/latest").respond(200, json={"name": "bomb", "version": "1.0.0"})
+    assert (await npm.fetch("bomb"))["_partial"] is True
+    respx.get("https://pypi.org/pypi/bomb/json").mock(return_value=bomb)
+    with pytest.raises(ResponseTooLarge):
+        await PypiProvider(http, max_bytes=1_000_000).fetch("bomb")
+    await http.aclose()
+
+
+@respx.mock
+async def test_broken_answers_are_reported(npm):
+    whole = gzip.compress(json.dumps({"versions": {str(i): "x" * 50 for i in range(9000)}}).encode())
+    cases = [(b"{", {}), (b'{"versions": {' + b" " * 5_000_000, {}), (whole[:-2000], {"content-encoding": "gzip"}),
+             (b"\x1f\x8b" + b"damaged" * 50, {"content-encoding": "gzip"}), (b"plain", {"content-encoding": "gzip"})]
+    for url, fetch in (("https://registry.npmjs.org/x", npm.fetch), ("https://pypi.org/pypi/x/json", PypiProvider(npm._http).fetch)):
+        for content, headers in cases:
+            respx.get(url).mock(return_value=httpx.Response(200, headers=headers, stream=Stream(content)))
+            with pytest.raises(ProviderError, match="invalid JSON"):
+                await fetch("x")
+        respx.get(url).mock(return_value=httpx.Response(200, headers={"content-encoding": "br"}, stream=Stream(b"x")))
+        with pytest.raises(ProviderError, match="content encoding"):
+            await fetch("x")
+
+
+class Stream(httpx.AsyncByteStream):
+    def __init__(self, content: bytes):
+        self.content = content
+
+    async def __aiter__(self):
+        yield self.content

@@ -7,8 +7,8 @@ Counts at the time of writing, from the commands below:
 
 | Suite | Command | Result |
 |---|---|---|
-| Backend | `cd backend && python -m pytest -q` | 1,751 passed in about 15 s (Python 3.13) |
-| Frontend | `cd frontend && npx vitest run` | 93 passed in 10 test files, about 4 s |
+| Backend | `cd backend && python -m pytest -q` | 2,500 passed in about 20 to 40 s (Python 3.10, 3.13 and 3.15) |
+| Frontend | `cd frontend && npx vitest run` | 106 passed in 13 test files, about 2 s |
 
 Counts change as tests are added, so treat these as a snapshot.
 
@@ -63,6 +63,10 @@ frontend/src/**/__tests__/     Vitest suites next to the code they cover
 `npm_packument_unpublished.json`, `pypi_example.json`, `github_graphql_repo.json`, `github_rest_repo.json`, `github_rest_commits_recent.json`,
 `github_rest_commits_prior.json` and `osv_vuln.json`. They are used by `unit/test_extract.py` and by the provider tests.
 
+`real_packages.json` is different: it holds what the registries, git histories and GitHub said about 399 real npm and PyPI packages on one day in December 2026 (release ages, commits per
+person, open issues, repository status). Committers are anonymised as `p1`, `p2` and so on, and only the newest 60 releases are kept. Each package belongs to a group: active, finished, abandoned, replaced, or
+declared dead. `unit/test_real_packages.py` checks that the score of each one is in the range of its group. The groups say what is generally known about a package. They must not be changed to fit the score.
+
 ### 2.2 Fakes and shared helpers
 
 - `integration/fakes.py` provides `FakeNpm`, `FakePypi`, `FakeGithub` and `FakeOsv`, builders for registry documents (`npm_doc`, `pypi_doc`, `healthy_repo`), and `make_providers` and
@@ -79,17 +83,22 @@ frontend/src/**/__tests__/     Vitest suites next to the code they cover
 | File | Tests | Covers |
 |---|---|---|
 | `test_normalize.py` | 35 | `normalize_name` for npm and PyPI, scoped names, errors |
-| `test_parsers_package_json.py` | 77 | Sections, priority between sections, aliases, skip reasons (git, url, path, workspace), invalid input |
-| `test_parsers_requirements.py` | 67 | Comments, continuations, hashes, options, nested files, editable installs, URLs, duplicates |
-| `test_parsers_pyproject.py` | 27 | PEP 621, PEP 735 groups, Poetry tables and groups, skip reasons, merging |
+| `test_parsers_package_json.py` | 96 | Sections, priority between sections, aliases, yarn patches, skip reasons (git, url, path, workspace), invalid input |
+| `test_parsers_requirements.py` | 70 | Comments, continuations, hashes, options, nested files and constraints, editable installs, URLs, duplicates |
+| `test_parsers_pyproject.py` | 33 | PEP 621, PEP 735 groups, Poetry tables and groups, uv and PDM settings, skip reasons, merging |
 | `test_parse_manifest.py` | 33 | `parse_manifest` and `is_supported_manifest` dispatch, size limit |
 | `test_dev_requirements.py` | 24 | `is_dev_requirements_path` word matching and directory names |
 | `test_npm_semver.py` | 260 | Version parsing, comparison, every range form, prerelease rules, `max_satisfying` |
 | `test_pep440.py` | 52 | Poetry to PEP 440 conversion, `max_satisfying`, prerelease handling |
 | `test_resolve_version.py` | 62 | `resolve_version` and `is_outdated` for both ecosystems |
-| `test_security_urls.py` | 184 | `parse_github_repo_url` accepted forms and rejections (hosts, userinfo, ports, schemes, characters), `extract_github_repo` |
-| `test_extract.py` | 158 | npm, PyPI, GitHub GraphQL and REST, issue response time and OSV extraction, against the fixtures and edge cases |
-| `test_scoring.py` | 222 | Every component's thresholds, maturity floors, caps, confidence, classification, weights validation, determinism |
+| `test_security_urls.py` | 190 | `parse_github_repo_url` accepted forms and rejections (hosts, userinfo, ports, schemes, characters), `extract_github_repo` |
+| `test_extract.py` | 171 | npm, PyPI, GitHub GraphQL and REST, issue response time and OSV extraction, against the fixtures and edge cases |
+| `test_scoring.py` | 227 | Every component's thresholds, floors for quiet packages, caps, confidence, classification, weights validation, determinism |
+| `test_score_accuracy.py` | 65 | Regression tests for `dvi-1.1`: bots, dormant repositories, sampled commits, estimated counts, release bursts, finished and abandoned libraries, replaced packages, duplicate and malicious advisories, vulnerability caps |
+| `test_real_packages.py` | 401 | The score of 399 real packages against what is generally known about them (section 2.1) |
+| `test_bigjson.py` | 32 | Reading registry records piece by piece gives the same result as loading them whole; odd and broken records |
+| `test_locks.py` | 63 | Every lock file format and version, workspaces, aliases, catalogs, overrides, out-of-date locks, unusable files, `allows` |
+| `test_bots_cadence_cvss.py` | 40 | `is_bot`, `typical_gap`, CVSS v3 scores against published values |
 | `test_detection.py` | 91 | Each deterioration finding and level, abandonment evidence, wording |
 | `test_blast_radius.py` | 34 | Depths, blast radius, truncation, cycles, self-loops |
 | `test_alternatives.py` | 90 | Tokenizing, similarity, ranking filters and thresholds, curated data |
@@ -101,13 +110,16 @@ frontend/src/**/__tests__/     Vitest suites next to the code they cover
 | File | Tests | Covers |
 |---|---|---|
 | `test_api.py` | 93 | The REST API through `TestClient` with fake providers: health, auth, validation and error format, scan submission (JSON and upload, limits, status codes), rescan, projects, health, dependencies (filters, sorting, paging), graph, report, monitor, packages (detail, history, check, leaderboard, alternatives), notifications, overview, static files and the SPA fallback |
-| `test_pipeline.py` | 39 | `run_scan` end to end: stages, discovery and caps, merging, transitive expansion and depth, graph cap, cache reuse and expiry, single-flight across scans, GitHub batching, partial and failed scans, OSV effects, notifications and snapshots |
-| `test_http_client.py` | 33 | `HttpClient` with `respx`: retries and backoff, `Retry-After`, rate-limit headers, status mapping, size caps, redirects, host allowlist |
+| `test_pipeline.py` | 41 | `run_scan` end to end: stages, discovery and caps, merging, transitive expansion and depth, graph cap, cache reuse and expiry, single-flight across scans, GitHub batching, partial and failed scans, OSV effects, notifications and snapshots |
+| `test_project_files.py` | 19 | Which files and names of a project count: nested requirements files, templates, aliases, catalogs, and packages that are folders of the project itself, in GitHub scans and on the command line |
+| `test_versions_and_locks.py` | 30 | Health per version, lock files in GitHub scans, uploads and the CLI, model changes without false alerts, migration `0002`, `--ignore` and `--summary` |
+| `test_github_partial_answers.py` | 37 | GraphQL answers that GitHub cut short: every field missing in turn, once and twice, with and without an error; the REST fallback; oversized repositories, outages and rate limits; how a scan reports it |
+| `test_http_client.py` | 35 | `HttpClient` with `respx`: retries and backoff, `Retry-After` (also with a 403), rate-limit headers, status mapping, size caps, redirects, host allowlist |
 | `test_providers_github.py` | 21 | GraphQL batching and errors, REST fallback, default tree, raw file fetch |
 | `test_providers_osv.py` | 11 | Batch queries, chunking, advisory caching, failures |
-| `test_providers_npm.py`, `test_providers_pypi.py` | 5, 3 | Request URLs and the oversized-packument fallback |
+| `test_providers_npm.py`, `test_providers_pypi.py` | 10, 3 | Request URLs, compressed and very large records, size limits, broken answers, the fallback to the latest manifest |
 | `test_hardening.py` | 18 | Truncated GitHub trees, token never sent to `raw.githubusercontent.com`, API docs hidden when a token is set, same-host redirects only, importing `app.main` creating no database |
-| `test_runner.py` | 12 | `JobRunner` (idempotent submit, concurrency, restart behavior, cancellation) and `SingleFlight` |
+| `test_runner.py` | 13 | `JobRunner` (idempotent submit, concurrency, restart behavior, cancellation) and `SingleFlight` |
 | `test_scheduler.py` | 4 | Due projects, skipped periods, no duplicate scans, stored input for uploads |
 | `test_db.py` | 15 | Migrations, SQLite pragmas, uniqueness, foreign keys, cascades, JSON and datetime round trips |
 | `test_config.py` | 5 | `Settings.from_env` parsing, fallbacks to defaults, token masking |
@@ -125,15 +137,18 @@ Vitest suites live next to the code in `__tests__` folders (the pattern is `src/
 | `src/api/__tests__/client.test.ts` | 11 | The API client: `/api/v1` base and query strings, JSON and multipart bodies, bearer token handling and storage, 401 notification, error parsing, 204, network failures |
 | `src/lib/__tests__/format.test.ts` | 22 | Classification labels, dates, numbers, relative times, version display, repository links |
 | `src/lib/__tests__/router.test.ts` | 12 | Path matching, query string handling, navigation and history |
-| `src/lib/__tests__/validate.test.ts` | 10 | Client-side repository and file validation (host, shorthand, supported names, 1 MB and 10 file limits) |
+| `src/lib/__tests__/validate.test.ts` | 11 | Client-side repository and file validation (host, shorthand, supported names, 1 MB and 10 file limits) |
+| `src/lib/__tests__/px.test.tsx` | 3 | Numeric inline styles get a `px` unit, unitless properties do not |
 | `src/lib/__tests__/polling.test.ts` | 6 | Polling interval (1 s, then 3 s after 30 s), terminal states, unmount, repeated failures |
 | `src/lib/__tests__/graphLayout.test.ts` | 8 | Graph layering by depth, overlap, determinism, cycles, orphans, node sizing |
-| `src/components/__tests__/DependencyTable.test.tsx` | 6 | Rows and links, sorting through the URL, paging, empty state, skipped dependencies |
+| `src/pages/__tests__/pages.test.tsx` | 7 | Manifest list on the scan page, package page for an older version, open issues and pull requests, model change notice, lock file without a manifest |
+| `src/components/__tests__/DependencyTable.test.tsx` | 7 | Rows and links, sorting through the URL, paging, empty state, skipped dependencies |
+| `src/components/__tests__/ModelChangeNote.test.tsx` | 1 | The note under a DVI chart that spans two scoring models |
 | `src/components/__tests__/ScanForm.test.tsx` | 9 | Repository and file submission, drop zone, validation and server errors |
 | `src/components/__tests__/ScanProgress.test.tsx` | 6 | Stage list, counts, failure state, warnings |
 | `src/components/__tests__/ScoreBreakdown.test.tsx` | 3 | Component bars, missing data, caps notice |
 
-`src/components/__tests__/fixtures.ts` holds shared sample data. The pages themselves and the charts have no component tests.
+`src/components/__tests__/fixtures.ts` holds shared sample data. `src/pages/__tests__/pages.test.tsx` covers the scan and package pages. The other pages and the charts have no component tests.
 
 ## 5. No-network policy
 

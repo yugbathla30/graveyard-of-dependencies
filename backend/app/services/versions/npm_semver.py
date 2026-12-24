@@ -223,6 +223,10 @@ def _matches(v: NpmVer, sets) -> bool:
     return False
 
 
+def is_range(rng: str) -> bool:
+    return isinstance(rng, str) and _parse_range(rng) is not None
+
+
 def satisfies(version: str, rng: str) -> bool:
     v = parse_version(version)
     if v is None or not isinstance(rng, str):

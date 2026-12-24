@@ -5,10 +5,10 @@ import type { ProjectGraph, ProjectDetail, ProjectHealth } from '../api/types';
 import { ApiError } from '../api/client';
 import { LineChart } from '../components/charts';
 import { DependencyTable } from '../components/DependencyTable';
-import { ClassChip, Empty, ErrorState, Loading, Ring, RiskBar, ScanStatusChip, Stat, Tabs } from '../components/ui';
+import { ClassChip, Empty, ErrorState, Loading, ModelChangeNote, Ring, RiskBar, ScanStatusChip, Stat, Tabs } from '../components/ui';
 import { useApi, useDebounced, useTitle } from '../lib/hooks';
 import { CLASSIFICATIONS, classMeta, confidenceLabel, fmtDate, fmtNum, relativeTime, repoHref } from '../lib/format';
-import { Link, navigate, setQuery, useLocation } from '../lib/router';
+import { Link, navigate, packagePath, setQuery, useLocation } from '../lib/router';
 
 const TABS = ['deps', 'graph', 'scans'] as const;
 type Tab = (typeof TABS)[number];
@@ -184,6 +184,7 @@ function ProjectOverview({ h }: { h: ProjectHealth }) {
           ) : (
             <p class="muted">History appears after a second completed scan.</p>
           )}
+          <ModelChangeNote versions={hist.map((x) => x.model_version)} subject="your dependencies" />
         </section>
       </div>
       {h.top_risks.length > 0 && (
@@ -195,7 +196,7 @@ function ProjectOverview({ h }: { h: ProjectHealth }) {
           <ul class="list">
             {h.top_risks.map((r) => (
               <li key={`${r.ecosystem}:${r.name}`}>
-                {r.package_id ? <Link class="pkg link" href={`/packages/${r.package_id}`}>{r.name}</Link> : <span class="pkg">{r.name}</span>}
+                {r.package_id ? <Link class="pkg link" href={packagePath(r.package_id, r.resolved_version)}>{r.name}</Link> : <span class="pkg">{r.name}</span>}
                 <span class="chips">
                   {r.deprecated && <span class="chip chip--bad">Deprecated</span>}
                   {r.vuln_count > 0 && <span class="chip chip--hot">{`${r.vuln_count} ${r.vuln_count === 1 ? 'vulnerability' : 'vulnerabilities'}`}</span>}

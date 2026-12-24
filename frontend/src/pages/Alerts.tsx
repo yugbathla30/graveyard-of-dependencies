@@ -3,7 +3,7 @@ import { alertsChanged, getNotifications, markAllRead, markRead } from '../api/e
 import { Empty, ErrorState, Inline, Loading, PageHead } from '../components/ui';
 import { useApi, useTitle } from '../lib/hooks';
 import { relativeTime } from '../lib/format';
-import { Link } from '../lib/router';
+import { Link, packagePath } from '../lib/router';
 
 export const KIND_LABEL: Record<string, string> = {
   classification_drop: 'Status dropped',
@@ -80,7 +80,7 @@ export function Alerts() {
                 <p class="small" style={{ marginTop: 6 }}>
                   {a.project_id && <Link class="link" href={`/projects/${a.project_id}`}>View project</Link>}
                   {a.project_id && a.package_id ? <span class="muted"> · </span> : null}
-                  {a.package_id && <Link class="link" href={`/packages/${a.package_id}`}>View package</Link>}
+                  {a.package_id && <Link class="link" href={packagePath(a.package_id, a.resolved_version)}>View package</Link>}
                 </p>
               </div>
               {!a.read && (

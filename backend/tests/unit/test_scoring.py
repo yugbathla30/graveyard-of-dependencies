@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 
-from app.domain import ComponentScore, HealthResult, Vulnerability
+from app.domain import MODEL_VERSION, ComponentScore, HealthResult, Vulnerability
 from app.services.scoring.dvi import DEFAULT_WEIGHTS, classify, interp, is_mature, score
 
 from ._helpers import NOW, days_ago, regular, releases, sig
@@ -212,12 +212,20 @@ def test_release_baseline_clamped_high():
     assert s_of("release_freshness", release_dates=regular(3, 700, 1460)) == pytest.approx(40)
 
 
-def test_release_baseline_is_median_of_intervals():
-    # intervals 10,100,50,60 -> median 55 -> gap 220 => ratio 4 => 40
-    rd = releases([10, 100, 50, 60], 220)
+def test_release_baseline_is_time_weighted_median_of_intervals():
+    # 10+50+60+100 = 220 days; half of them (110) is reached inside the 60-day gap -> gap 240 => ratio 4 => 40
+    rd = releases([10, 100, 50, 60], 240)
     c = comp(score(sig(release_dates=rd)), "release_freshness")
     assert c.score == pytest.approx(40)
-    assert any("55-day" in e for e in c.evidence)
+    assert any("60-day" in e for e in c.evidence)
+
+
+def test_release_bursts_do_not_shorten_the_usual_interval():
+    # A minor release about every 200 days, each followed by three quick patches (flask, requests).
+    rd = releases([2, 3, 5, 200] * 5, 210)
+    c = comp(score(sig(release_dates=rd)), "release_freshness")
+    assert c.score == 100  # a plain median would say "a release every 4 days" and score 10
+    assert any("200-day" in e for e in c.evidence)
 
 
 def test_release_order_independent():
@@ -326,7 +334,9 @@ def test_contributor_authors_win_over_count():
 
 def test_contributor_empty_authors():
     assert s_of("contributor_diversity", commit_authors_recent={}) == 0
-    assert s_of("contributor_diversity", commit_authors_recent={}, contributors_count=10) == 80
+    # Nobody committed for a year. How many people ever took part does not make the work "shared".
+    assert s_of("contributor_diversity", commit_authors_recent={}, contributors_count=300) == 0
+    assert s_of("contributor_diversity", contributors_count=10) == 80  # recent authors not available at all
     assert s_of("contributor_diversity") is None
     assert s_of("contributor_diversity", commit_authors_prior={"a": 1}) is None
 
@@ -354,7 +364,7 @@ def test_issue_closure_ratio(closed, open_, expected):
     assert s_of("responsiveness", closed_issues_last_365d=closed, open_issues=open_) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("merged,open_,expected", [(50, 50, 60), (80, 20, 100), (0, 10, 0), (4, 1, 100), (3, 1, 100 - 40 * 0.05 / 0.3)])
+@pytest.mark.parametrize("merged,open_,expected", [(50, 50, 60), (80, 20, 100), (0, 10, 0), (40, 10, 100), (30, 10, 100 - 40 * 0.05 / 0.3)])
 def test_pr_merge_ratio(merged, open_, expected):
     assert s_of("responsiveness", merged_prs_last_365d=merged, open_prs=open_) == pytest.approx(expected)
 
@@ -370,7 +380,18 @@ def test_responsiveness_missing_pieces():
 
 def test_responsiveness_mean():
     assert s_of("responsiveness", median_issue_response_days=14, closed_issues_last_365d=50, open_issues=50) == pytest.approx(65)
-    assert s_of("responsiveness", median_issue_response_days=2, closed_issues_last_365d=50, open_issues=50, merged_prs_last_365d=0, open_prs=5) == pytest.approx(53.33333, rel=1e-4)
+    assert s_of("responsiveness", median_issue_response_days=2, closed_issues_last_365d=50, open_issues=50, merged_prs_last_365d=0, open_prs=10) == pytest.approx(53.33333, rel=1e-4)
+    # five pull requests say half as much as ten
+    assert s_of("responsiveness", median_issue_response_days=2, closed_issues_last_365d=50, open_issues=50, merged_prs_last_365d=0, open_prs=5) == pytest.approx(64)
+
+
+def test_responsiveness_needs_something_to_judge():
+    few = dict(closed_issues_last_365d=0, open_issues=3, merged_prs_last_365d=0, open_prs=4)
+    c = comp(score(sig(**few)), "responsiveness")
+    assert c.score is None and "too few" in c.explanation and len(c.evidence) == 2
+    assert s_of("responsiveness", **{**few, "open_prs": 7}) == 0  # ten in total, none of them handled
+    # one issue answered late is not a habit
+    assert s_of("responsiveness", **few, median_issue_response_days=400) is None
 
 
 def test_responsiveness_evidence():
@@ -383,8 +404,10 @@ def test_responsiveness_evidence():
 @pytest.mark.parametrize(
     "prior,recent,expected",
     [
-        ({"a": 10, "b": 5}, {"a": 3}, 60),
-        ({"a": 10, "b": 5}, {"a": 3, "c": 2}, 70),
+        # weighted by commits: whoever wrote 10 of 15 is still there -> 2/3 retention
+        ({"a": 10, "b": 5}, {"a": 3}, 60 + 40 / 3),
+        ({"a": 10, "b": 5}, {"b": 3}, 10 + 100 / 3),
+        ({"a": 10, "b": 5}, {"a": 3, "c": 2}, 70 + 40 / 3),
         ({"a": 10, "b": 5}, {"a": 3, "b": 1}, 100),
         ({"a": 10, "b": 5}, {"a": 3, "b": 1, "c": 1}, 100),
         ({"a": 1, "b": 1, "c": 1, "d": 1}, {"a": 1}, 35),
@@ -394,12 +417,14 @@ def test_responsiveness_evidence():
         ({"a": 5}, None, 10),
         ({"a": 5}, {"a": 1}, 100),
         ({"a": 1, "b": 1, "c": 1, "d": 1}, {"z": 1}, 20),
-        # prior empty/None -> recent author count
-        (None, {"a": 1}, 60),
-        ({}, {"a": 1}, 60),
-        (None, {"a": 1, "b": 1}, 80),
-        (None, {"a": 1, "b": 1, "c": 1}, 100),
-        ({}, {k: 1 for k in "abcdef"}, 100),
+        # prior empty/None -> recent author count, once they did more than a stray fix
+        (None, {"a": 12}, 60),
+        ({}, {"a": 12}, 60),
+        (None, {"a": 6, "b": 6}, 80),
+        (None, {"a": 10, "b": 1, "c": 1}, 100),
+        ({}, {k: 2 for k in "abcdef"}, 100),
+        (None, {"a": 1}, 18),
+        ({}, {"a": 1, "b": 1}, 80 * (0.3 + 0.7 / 11)),
         # nothing active
         ({}, {}, 5),
         ({}, None, 5),
@@ -485,7 +510,7 @@ def test_all_missing():
     assert all(c.score is None for c in res.components)
     assert all(c.explanation for c in res.components)
     assert res.caps == []
-    assert res.model_version == "dvi-1.0"
+    assert res.model_version == MODEL_VERSION == "dvi-1.1"
 
 
 def test_healthy_package():
@@ -496,13 +521,13 @@ def test_healthy_package():
     assert all(c.score == 100 for c in res.components), [(c.key, c.score) for c in res.components]
 
 
-def test_weighted_average_and_exact_035_available_not_insufficient():
-    # release (0.20, 100) + security (0.15, 50) => available exactly 0.35
+def test_registry_and_vulnerability_data_alone_are_insufficient():
+    # release (0.20, 100) + security (0.15, 50) => available exactly 0.35, but nothing says anyone maintains it
     res = score(sig(release_dates=regular(1, 1, 10), vulns_checked=True, vulnerabilities=[vuln("critical")]))
     assert comp(res, "release_freshness").score == 100 and comp(res, "security").score == 50
-    assert res.dvi == 79  # (0.2*100 + 0.15*50) / 0.35 = 78.57
+    assert res.dvi == 59  # (0.2*100 + 0.15*50) / 0.35 = 78.57, limited by the critical vulnerability
     assert res.confidence == 35 and res.confidence_label == "low"
-    assert res.classification == "stable"
+    assert res.classification == "insufficient_data"
 
 
 def test_just_under_035_is_insufficient():
@@ -569,9 +594,9 @@ def test_confidence_exact_boundaries_with_custom_weights():
 
 def test_rounding_half_up():
     # release 100 (w 0.5) + security 85?? build a 50/50 mix producing x.5
-    # security score 65 (high, fixed) and release 100 -> mean 82.5 -> 83 under half-up (banker's would give 82)
-    res = score(sig(release_dates=regular(1, 1, 10), vulns_checked=True, vulnerabilities=[vuln("high")]), {"release_freshness": 1, "security": 1})
-    assert res.dvi == 83
+    # contributor diversity 25 (one contributor) and release 100 -> mean 62.5 -> 63 under half-up (banker's would give 62)
+    res = score(sig(release_dates=regular(1, 1, 10), contributors_count=1), {"release_freshness": 1, "contributor_diversity": 1})
+    assert res.dvi == 63
 
 
 def test_dvi_clamped_0_100():
@@ -696,6 +721,8 @@ def test_abandoned_package_is_low():
         commit_authors_recent={},
         commit_authors_prior={"a": 10},
         contributors_count=2,
+        open_issues=60,
+        open_prs=12,
         vulns_checked=True,
         repo_status="active",
     )

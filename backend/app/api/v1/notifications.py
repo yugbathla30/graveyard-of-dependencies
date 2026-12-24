@@ -8,14 +8,9 @@ from sqlalchemy import select, update
 from app.db.models import Notification
 from app.db.session import session_scope
 
-from .common import factory_of, iso, require_auth
+from .common import factory_of, notifications_out, require_auth
 
 router = APIRouter(dependencies=[Depends(require_auth)])
-
-
-def _out(n: Notification) -> Dict[str, Any]:
-    return {"id": n.id, "project_id": n.project_id, "package_id": n.package_id, "kind": n.kind, "message": n.message,
-            "created_at": iso(n.created_at), "read": bool(n.read)}
 
 
 @router.get("/notifications")
@@ -26,7 +21,7 @@ async def list_notifications(request: Request, unread: Optional[bool] = Query(No
     elif unread is False:
         q = q.where(Notification.read.is_(True))
     with session_scope(factory_of(request)) as s:
-        return {"items": [_out(n) for n in s.scalars(q)]}
+        return {"items": notifications_out(s, s.scalars(q))}
 
 
 @router.post("/notifications/read-all", status_code=204)

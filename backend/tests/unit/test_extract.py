@@ -38,7 +38,8 @@ def dt(s):
 REPO_FIELDS = {
     "repo_status", "stars", "last_commit", "commits_last_365d", "commits_prev_365d", "commit_authors_recent",
     "commit_authors_prior", "contributors_count", "open_issues", "open_prs", "closed_issues_last_365d",
-    "merged_prs_last_365d", "median_issue_response_days",
+    "merged_prs_last_365d", "median_issue_response_days", "bot_commits_recent", "bot_commits_prior",
+    "last_human_commit", "recent_authors_sampled", "estimated", "repo_name", "open_items",
 }
 SIGNAL_FIELDS = {f.name for f in fields(PackageSignals)}
 
@@ -409,6 +410,43 @@ def test_pypi_extract_does_not_mutate_input():
     assert doc == before
 
 
+def _pypi(description, **info):
+    doc = load("pypi_example.json")
+    doc["info"].update({"name": "sortedcontainers", "project_urls": None, "home_page": "https://docs.example.org", "description": description, **info})
+    return pypi_extract(doc, NOW)["repo"]
+
+
+@pytest.mark.parametrize("name, link", [
+    ("sortedcontainers", "https://github.com/grantjenks/python-sortedcontainers/issues"),
+    ("docopt", "http://github.com/docopt/docopt.git"), ("opt-einsum", "https://github.com/dgasmith/opt_einsum."),
+    ("cel-python", "https://github.com/cloud-custodian/cel-python/blob/main/README.rst"),
+])
+def test_pypi_repo_named_in_the_readme(name, link):
+    owner, repo = link.split("/")[3:5]
+    text = f"Faster than https://github.com/dask/dask. Report bugs at {link} please."
+    assert _pypi(text, name=name) == (owner, repo.removesuffix(".git").rstrip("."))
+
+
+@pytest.mark.parametrize("text", [
+    "", None, "Used by https://github.com/dask/dask and https://github.com/angr/angr",
+    "https://github.com/a/sortedcontainers and its fork https://github.com/b/sortedcontainers",  # which one?
+    "https://gitlab.com/x/sortedcontainers", "https://github.com/sponsors/sortedcontainers",
+])
+def test_pypi_readme_links_that_prove_nothing(text):
+    assert _pypi(text) is None
+
+
+def test_pypi_metadata_beats_the_readme():
+    urls = {"Source": "https://github.com/official/project"}
+    assert _pypi("https://github.com/other/sortedcontainers", project_urls=urls) == ("official", "project")
+
+
+def test_a_funding_page_is_not_the_repository():
+    urls = {"Donate": "https://github.com/sponsors/twisted", "Homepage": "https://twisted.org", "Repo": "https://github.com/twisted/twisted"}
+    assert _pypi("", name="twisted", project_urls=urls) == ("twisted", "twisted")
+    assert _pypi("", name="twisted", project_urls={"Funding": urls["Donate"]}) is None
+
+
 # ===================================================== github graphql
 def test_graphql_not_found():
     assert github_graphql_extract(None, NOW) == {"repo_status": "not_found"}
@@ -417,15 +455,15 @@ def test_graphql_not_found():
 def test_graphql_full_fixture():
     out = github_graphql_extract(load("github_graphql_repo.json"), NOW)
     assert set(out) == REPO_FIELDS
-    assert out["repo_status"] == "active"
+    assert out["repo_status"] == "active" and out["repo_name"] == "octo/widget" and out["open_items"] is None
     assert out["stars"] == 4821
     assert out["last_commit"] == dt("2026-05-28T10:00:00Z")
-    assert out["commits_last_365d"] == 212 and out["commits_prev_365d"] == 180
-    assert out["commit_authors_recent"] == {"ada": 2, "bob builder": 1, "unknown": 2}
+    assert out["commits_last_365d"] == 5 and out["commits_prev_365d"] == 2
+    assert out["commit_authors_recent"] == {"ada": 2, "bob builder": 1, "carol": 1} and out["bot_commits_recent"] == 1
     assert out["commit_authors_prior"] == {"ada": 1, "carol": 1}
     assert out["contributors_count"] == 93
-    assert out["open_issues"] == 37 and out["open_prs"] == 12
-    assert out["closed_issues_last_365d"] == 144
+    assert out["open_issues"] == 1 and out["open_prs"] == 12
+    assert out["closed_issues_last_365d"] == 1
     assert out["merged_prs_last_365d"] == 3
     assert out["median_issue_response_days"] == pytest.approx(46.5)
 
@@ -444,7 +482,8 @@ def test_graphql_status(flags, status):
 def test_graphql_minimal_node_missing_is_none_not_zero():
     out = github_graphql_extract({"isArchived": False}, NOW)
     assert out["repo_status"] == "active"
-    for k in REPO_FIELDS - {"repo_status"}:
+    assert out["recent_authors_sampled"] is False and out["estimated"] == []
+    for k in REPO_FIELDS - {"repo_status", "recent_authors_sampled", "estimated"}:
         assert out[k] is None, k
 
 
@@ -454,14 +493,21 @@ def test_graphql_empty_repo_no_default_branch():
     out = github_graphql_extract(node, NOW)
     for k in ("last_commit", "commits_last_365d", "commits_prev_365d", "commit_authors_recent", "commit_authors_prior"):
         assert out[k] is None
-    assert out["open_issues"] == 37
+    assert out["open_issues"] == 1
+
+
+def test_graphql_commits_without_a_name_or_account():
+    node = load("github_graphql_repo.json")
+    node["defaultBranchRef"]["target"]["recentCommits"]["nodes"][3:] = [
+        {"committedDate": "2026-03-02T10:00:00Z", "author": {"name": "  ", "user": None}},
+        {"committedDate": "2026-02-02T10:00:00Z", "author": None}]
+    assert github_graphql_extract(node, NOW)["commit_authors_recent"] == {"ada": 2, "bob builder": 1, "unknown": 2}
 
 
 def test_graphql_zero_counts_preserved():
     node = load("github_graphql_repo.json")
     node["openIssues"] = {"totalCount": 0}
-    node["defaultBranchRef"]["target"]["recentCount"] = {"totalCount": 0}
-    node["defaultBranchRef"]["target"]["recentCommits"] = {"nodes": []}
+    node["defaultBranchRef"]["target"]["recentCommits"] = {"totalCount": 0, "nodes": []}
     out = github_graphql_extract(node, NOW)
     assert out["open_issues"] == 0 and out["commits_last_365d"] == 0 and out["commit_authors_recent"] == {}
 
@@ -485,7 +531,7 @@ def test_graphql_does_not_mutate_input():
 
 def test_repo_fields_fragment_documents_aliases():
     frag = github_repo_fields(NOW)
-    for alias in ("openIssues:", "openPrs:", "closedIssues:", "mergedPrs:", "mentionable:", "recentCount:", "priorCount:", "recentCommits:", "priorCommits:", "lastCommit:", "recentIssues:"):
+    for alias in ("openIssues:", "openPrs:", "closedIssues:", "mergedPrs:", "mentionable:", "recentCommits:", "priorCommits:", "recentIssues:"):
         assert alias in frag, alias
     assert "isArchived" in frag and "isDisabled" in frag and "stargazerCount" in frag
     assert "2025-06-01T00:00:00Z" in frag and "2024-06-01T00:00:00Z" in frag
@@ -497,6 +543,7 @@ def test_rest_extract_fixture():
     out = github_rest_extract(load("github_rest_repo.json"), load("github_rest_commits_recent.json"), load("github_rest_commits_prior.json"), NOW)
     assert set(out) == REPO_FIELDS
     assert out["repo_status"] == "active" and out["stars"] == 310
+    assert out["repo_name"] == "example-org/example-lib" and out["open_items"] == 41  # issues and pull requests together
     assert out["commits_last_365d"] == 4 and out["commits_prev_365d"] == 2
     assert out["commit_authors_recent"] == {"ada": 2, "bob builder": 1, "unknown": 1}
     assert out["commit_authors_prior"] == {"carol": 1, "ada": 1}

@@ -105,6 +105,19 @@ def test_non_string_value_invalid(val):
         ("npm:plain@latest", "plain", "latest"),
         ("npm:plain", "plain", ""),
         ("npm:@scope/x", "@scope/x", ""),
+        # yarn also writes plain ranges with "npm:"
+        ("npm:^1.0.0", "alias", "^1.0.0"),
+        ("npm:>=1 <2", "alias", ">=1 <2"),
+        ("npm:*", "alias", "*"),
+        ("npm:latest", "alias", "latest"),
+        ("npm:7zip-min", "7zip-min", ""),
+        # yarn patches: the published package plus a local change
+        ("patch:alias@npm%3A1.8.2#~/.yarn/patches/alias-npm-1.8.2-4b720da886.patch", "alias", "1.8.2"),
+        ("patch:@agulbra/uts58@npm%3A^0.2.6#~/.yarn/patches/@agulbra-uts58.patch", "@agulbra/uts58", "^0.2.6"),
+        ("patch:x@1.0.0#./fix.patch", "x", "1.0.0"),
+        ("patch:x@npm%3Areal@1.0.0#./fix.patch", "real", "1.0.0"),
+        ("patch:x@patch%3Ax@npm%253A1.0.0%23~/a.patch#~/b.patch", "x", "1.0.0"),
+        ("patch:x#./fix.patch", "x", ""),
     ],
 )
 def test_npm_alias(spec, name, constraint):
@@ -137,6 +150,11 @@ def test_npm_alias(spec, name, constraint):
         ("~/home/path", "path"),
         ("workspace:*", "workspace"),
         ("workspace:^1.0.0", "workspace"),
+        ("portal:../local", "path"),
+        ("exec:./make.js", "path"),
+        ("jsr:^1.0.0", "url"),
+        ("patch:x@https://example.com/a.tgz#./fix.patch", "url"),
+        ("patch:x@github:user/repo#./fix.patch", "git"),
     ],
 )
 def test_skipped_specs(spec, reason):
@@ -151,6 +169,26 @@ def test_constraints_kept_verbatim(spec):
     res = parse_package_json(pj(dependencies={"x": spec}))
     d = res.dependencies[0]
     assert d.constraint == spec and d.skipped_reason is None
+
+
+def test_the_plain_name_counts_more_than_another_name_for_the_same_package():
+    deps = parse_package_json(pj(dependencies={"a-redux": "npm:redux@4.2.1", "react": "^19", "redux": "^5", "redux-v3": "npm:redux@3"})).dependencies
+    assert [(d.name, d.constraint) for d in deps] == [("redux", "^5"), ("react", "^19")]
+    deps = parse_package_json(pj(dependencies={"old": "npm:redux@4"}, devDependencies={"redux": "^5"})).dependencies
+    assert [(d.name, d.constraint, d.dep_type) for d in deps] == [("redux", "4", "prod")]  # sections still come first
+
+
+def test_project_name_and_version():
+    def about(**kw):
+        res = parse_package_json(json.dumps(kw))
+        return res.project, res.project_version
+    assert about(name=" @scope/x ", version="1.0.0") == ("@scope/x", "1.0.0")
+    assert about(name="", version=" ") == about(name=3, version=[1]) == about() == (None, None)
+
+
+def test_endless_patches_end():
+    spec = "patch:a@" * 200_000 + "1"
+    assert parse_package_json(pj(dependencies={"x": spec})).dependencies[0].name == "a"
 
 
 def test_range_with_slash_like_content_not_git():

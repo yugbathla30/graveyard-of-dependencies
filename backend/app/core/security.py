@@ -17,6 +17,12 @@ _OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
 _SCP_RE = re.compile(r"^git@github\.com:(.+)$", re.IGNORECASE)
+# Pages of github.com itself. Nobody can have an account with these names, so github.com/sponsors/someone is a
+# funding page and not the repository "someone".
+_NOT_OWNERS = frozenset(
+    "about account apps blog codespaces collections contact customer-stories dashboard enterprise explore features "
+    "issues join login logout marketplace new notifications organizations orgs pricing pulls readme search security "
+    "sessions settings signup site sponsors stars topics trending users".split())
 
 
 def _has_bad_char(s: str) -> bool:
@@ -31,7 +37,7 @@ def _split_path(path: str) -> Tuple[str, str]:
     owner, repo = parts[0], parts[1]
     if repo.endswith(".git"):
         repo = repo[:-4]
-    if not _OWNER_RE.fullmatch(owner):
+    if not _OWNER_RE.fullmatch(owner) or owner.lower() in _NOT_OWNERS:
         raise InvalidRepoURL("invalid GitHub owner name")
     if not _REPO_RE.fullmatch(repo) or repo in (".", ".."):
         raise InvalidRepoURL("invalid GitHub repository name")

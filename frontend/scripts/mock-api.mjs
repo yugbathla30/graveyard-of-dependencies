@@ -162,7 +162,9 @@ const NOTES = [
 
 const STAGES = ['validating', 'discovering', 'parsing', 'resolving', 'collecting', 'vulnerabilities', 'scoring', 'reporting'];
 function scanOut(s) {
-  const base = { id: s.id, project_id: s.project_id, stages: STAGES, created_at: iso(s.created), warnings: [], manifests: s.project_id === 2 ? ['package.json', 'requirements.txt', 'pyproject.toml'] : ['package.json'] };
+  const base = { id: s.id, project_id: s.project_id, stages: STAGES, created_at: iso(s.created), warnings: [], manifests: s.project_id === 2
+    ? [{ path: 'package.json', ecosystem: 'npm', dependencies: 24, error: null, lock: 'package-lock.json' }, { path: 'requirements.txt', ecosystem: 'pypi', dependencies: 11, error: null }, { path: 'pyproject.toml', ecosystem: 'pypi', dependencies: 0, error: 'invalid TOML' }]
+    : [{ path: 'package.json', ecosystem: 'npm', dependencies: 24, error: null }] };
   if (s.kind === 'seed') return { ...base, status: s.id === 3 ? 'partially_completed' : 'completed', stage: 'reporting', progress: { done: 0, total: 0 }, started_at: iso(s.created + 1000), finished_at: iso(s.created + 45_000), error: null, warnings: s.id === 3 ? ['GitHub rate limit reached; repository data is missing for 6 packages (DEMO FIXTURE).'] : [] };
   const el = (Date.now() - s.created) / 1000;
   if (s.fail) {

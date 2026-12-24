@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 from packaging.requirements import InvalidRequirement, Requirement
 
 from app.domain import ManifestError, ParsedDependency, ParseResult
 from app.services.normalize import normalize_name
+from app.services.versions import npm_semver
 
 try:  # Python >= 3.11
     import tomllib
@@ -39,14 +41,24 @@ _NPM_SECTIONS = (
 )
 _GIT_PREFIXES = ("git+", "git://", "github:", "gitlab:", "bitbucket:", "gist:", "ssh://")
 _PATH_PREFIXES = ("./", "../", "/", "~/")
+_RANGE_START = tuple("0123456789^~<>=*")
+MAX_PATCHES = 5  # patches of a patched package
 
 
-def _npm_spec(value: str) -> Tuple[Optional[str], str, Optional[str]]:
-    """-> (alias target name or None, constraint, skipped_reason)."""
-    v = value.strip()
+def npm_spec(value: str) -> Tuple[Optional[str], str, Optional[str]]:
+    """How package.json names a version -> (real package name or None, constraint, skipped_reason)."""
+    v, name = value.strip(), None
+    for _ in range(MAX_PATCHES):  # yarn: "patch:react@npm%3A18.2.0#~/fix.patch" is react 18.2.0 plus a local change
+        if not v.lower().startswith("patch:"):
+            break
+        target = unquote(v[len("patch:"):].partition("#")[0])
+        at = target.find("@", 1)
+        name, v = (target[:at], target[at + 1:]) if at > 0 else (target or None, "")
     low = v.lower()
     if low.startswith("npm:"):
         spec = v[4:].strip()
+        if spec == "latest" or (spec[:1] in _RANGE_START and npm_semver.is_range(spec)):  # yarn: "npm:^1.0.0"
+            return name, spec, None
         at = spec.rfind("@")
         real, cons = (spec[:at], spec[at + 1:]) if at > 0 else (spec, "")
         real = real.strip()
@@ -54,16 +66,16 @@ def _npm_spec(value: str) -> Tuple[Optional[str], str, Optional[str]]:
             return None, "", "invalid"
         return real, cons.strip(), None
     if low.startswith(_GIT_PREFIXES):
-        return None, "", "git"
-    if low.startswith(("http://", "https://")):
-        return None, "", "url"
-    if low.startswith(("file:", "link:")) or v.startswith(_PATH_PREFIXES) or v in (".", ".."):
-        return None, "", "path"
+        return name, "", "git"
+    if low.startswith(("http://", "https://", "jsr:")):  # jsr.io is a registry of its own
+        return name, "", "url"
+    if low.startswith(("file:", "link:", "portal:", "exec:")) or v.startswith(_PATH_PREFIXES) or v in (".", ".."):
+        return name, "", "path"
     if low.startswith("workspace:"):
-        return None, "", "workspace"
+        return name, "", "workspace"
     if "/" in v and " " not in v and not v.startswith("@"):
-        return None, "", "git"  # bare "user/repo" GitHub shorthand
-    return None, v, None
+        return name, "", "git"  # bare "user/repo" GitHub shorthand
+    return name, v, None
 
 
 def parse_package_json(content: str, source_file: str = "package.json") -> ParseResult:
@@ -73,8 +85,8 @@ def parse_package_json(content: str, source_file: str = "package.json") -> Parse
         raise ManifestError(f"invalid JSON: {e}") from e
     if not isinstance(data, dict):
         raise ManifestError("package.json must contain a JSON object")
-    res = ParseResult()
-    seen = set()
+    res = ParseResult(project=_project_name("npm", data.get("name")), project_version=_text(data.get("version")))
+    seen: Dict[str, Tuple[int, str, bool]] = {}  # name -> position, section, declared under another name
     for key, dep_type in _NPM_SECTIONS:
         if key not in data:
             continue
@@ -91,16 +103,18 @@ def parse_package_json(content: str, source_file: str = "package.json") -> Parse
             if not isinstance(value, str):
                 skipped = "invalid"
             else:
-                alias, constraint, skipped = _npm_spec(value)
+                alias, constraint, skipped = npm_spec(value)
                 if alias:
                     name = alias
             normalized = normalize_name("npm", name)
-            if normalized in seen:
-                continue
-            seen.add(normalized)
-            res.dependencies.append(
-                ParsedDependency(name, normalized, "npm", constraint, dep_type, source_file, None, skipped)
-            )
+            dep = ParsedDependency(name, normalized, "npm", constraint, dep_type, source_file, None, skipped)
+            aliased = name != str(raw_name).strip()
+            if normalized not in seen:
+                seen[normalized] = (len(res.dependencies), key, aliased)
+                res.dependencies.append(dep)
+            elif seen[normalized][1:] == (key, True) and not aliased:  # "redux" counts more than "redux-v4": "npm:redux@4"
+                res.dependencies[seen[normalized][0]] = dep
+                seen[normalized] = (seen[normalized][0], key, False)
     return res
 
 
@@ -134,7 +148,7 @@ def _pep508(line: str, dep_type: str, source_file: str) -> Tuple[Optional[Parsed
 # =================================================== requirements.txt
 _COMMENT_RE = re.compile(r"(^|\s)#.*$")
 _HASH_RE = re.compile(r"\s--hash(?:=|\s+)\S+")
-_NESTED_RE = re.compile(r"^(?:-r|-c|--requirement|--constraint)(?:\s*=\s*|\s+)?(.*)$")
+_NESTED_RE = re.compile(r"^(-r|-c|--requirement|--constraint)(?:\s*=\s*|\s+)?(.*)$")
 _EDITABLE_RE = re.compile(r"^(?:-e|--editable)(?:\s*=\s*|\s+)?(.*)$")
 _EGG_RE = re.compile(r"[#&]egg=([A-Za-z0-9._-]+)")
 
@@ -156,9 +170,18 @@ def _logical_lines(text: str) -> List[Tuple[int, str]]:
     return out
 
 
-def parse_requirements_txt(content: str, source_file: str = "requirements.txt") -> ParseResult:
+def included_requirements(content: str) -> List[str]:
+    """Files a requirements file refers to with ``-r`` or ``-c``, as written."""
+    lines = (_NESTED_RE.match(_COMMENT_RE.sub("", line).strip()) for _, line in _logical_lines(_clean(content)))
+    return [m.group(2).strip() for m in lines if m and m.group(2).strip()]
+
+
+def parse_requirements_txt(content: str, source_file: str = "requirements.txt",
+                           include: Optional[Callable[[str], Optional[ParseResult]]] = None) -> ParseResult:
+    """``include`` returns what a file named after ``-r`` or ``-c`` contains, or None when it is not available."""
     res = ParseResult()
     seen = set()
+    limits: Dict[str, str] = {}
     for lineno, logical in _logical_lines(_clean(content)):
         line = _COMMENT_RE.sub("", logical).strip()
         if not line:
@@ -167,7 +190,19 @@ def parse_requirements_txt(content: str, source_file: str = "requirements.txt") 
         if line.startswith("-"):
             m = _NESTED_RE.match(line)
             if m and not line.startswith("--require-hashes"):
-                res.warnings.append(f"nested requirement file not followed: {m.group(1).strip()}")
+                target = m.group(2).strip()
+                nested = include(target) if include else None
+                if nested is None:
+                    res.warnings.append(f"nested requirement file not followed: {target}")
+                    continue
+                if m.group(1) in ("-c", "--constraint"):  # limits versions, but installs nothing
+                    limits.update((d.normalized, d.constraint) for d in nested.dependencies if d.constraint)
+                    continue
+                res.warnings += [f"{target}: {w}" for w in nested.warnings]
+                for dep in nested.dependencies:
+                    if dep.normalized not in seen:
+                        seen.add(dep.normalized)
+                        res.dependencies.append(replace(dep, source_file=source_file))
                 continue
             m = _EDITABLE_RE.match(line)
             if m:
@@ -191,6 +226,10 @@ def parse_requirements_txt(content: str, source_file: str = "requirements.txt") 
             continue
         seen.add(dep.normalized)
         res.dependencies.append(dep)
+    if limits:
+        res.dependencies = [d if d.skipped_reason or d.normalized not in limits
+                            else replace(d, constraint=",".join(filter(None, (d.constraint, limits[d.normalized]))))
+                            for d in res.dependencies]
     return res
 
 
@@ -294,7 +333,38 @@ def parse_pyproject(content: str, source_file: str = "pyproject.toml") -> ParseR
             for g, body in pgroups.items():
                 if isinstance(body, dict) and "dependencies" in body:
                     c.poetry_table(body["dependencies"], "dev", f"tool.poetry.group.{g}.dependencies", False)
-    return ParseResult(c.deps, c.warnings)
+    if isinstance(tool, dict):
+        _other_tools(c, tool)
+    about = next((t for t in (project, poetry) if isinstance(t, dict) and _text(t.get("name"))), {})
+    return ParseResult(c.deps, c.warnings, _project_name("pypi", about.get("name")), _text(about.get("version")))
+
+
+def _text(value: object) -> Optional[str]:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _project_name(ecosystem: str, name: object) -> Optional[str]:
+    return normalize_name(ecosystem, _text(name)) if _text(name) else None
+
+
+def _other_tools(c: _Collector, tool: dict) -> None:
+    """uv and PDM: development dependencies from before PEP 735, and where uv takes packages from."""
+    uv, pdm = (tool.get(k) if isinstance(tool.get(k), dict) else {} for k in ("uv", "pdm"))
+    if isinstance(uv.get("dev-dependencies"), list):
+        c.pep508_list(uv["dev-dependencies"], "dev", "tool.uv.dev-dependencies")
+    groups = pdm.get("dev-dependencies")
+    for group, items in groups.items() if isinstance(groups, dict) else ():
+        if isinstance(items, list):  # "-e file:///..." entries are the project's own folders
+            c.pep508_list([i for i in items if not str(i).lstrip().startswith("-e")], "dev", f"tool.pdm.dev-dependencies.{group}")
+    sources = uv.get("sources")
+    for name, source in sources.items() if isinstance(sources, dict) else ():
+        source = source[0] if isinstance(source, list) and source else source  # one entry per platform
+        i = c.index.get(normalize_name("pypi", name)) if isinstance(name, str) and name.strip() else None
+        if i is None or not isinstance(source, dict):
+            continue
+        reason = "workspace" if source.get("workspace") is True else next((k for k in ("path", "git", "url") if k in source), None)
+        if reason:  # not the package of that name on PyPI
+            c.deps[i] = replace(c.deps[i], constraint="", skipped_reason=reason)
 
 
 # ============================================================ dispatch
@@ -309,8 +379,8 @@ def _classify(path: str) -> Optional[str]:
         return "pyproject"
     if re.fullmatch(r"requirements.*\.txt", base):
         return "requirements"
-    if base.endswith(".txt") and len(parts) >= 2 and parts[-2].lower() == "requirements":
-        return "requirements"
+    if base.endswith(".txt") and len(parts) >= 2 and parts[-2].lower() == "requirements" and "constraint" not in base:
+        return "requirements"  # a constraints file limits versions, but does not name dependencies
     return None
 
 
@@ -318,7 +388,7 @@ def is_supported_manifest(path: str) -> bool:
     return _classify(path) is not None
 
 
-def parse_manifest(path: str, content: str) -> ParseResult:
+def parse_manifest(path: str, content: str, include: Optional[Callable[[str], Optional[ParseResult]]] = None) -> ParseResult:
     kind = _classify(path)
     if kind is None:
         raise ManifestError("unsupported manifest")
@@ -330,7 +400,7 @@ def parse_manifest(path: str, content: str) -> ParseResult:
         return parse_package_json(content, path)
     if kind == "pyproject":
         return parse_pyproject(content, path)
-    result = parse_requirements_txt(content, path)
+    result = parse_requirements_txt(content, path, include)
     if is_dev_requirements_path(path):
         result.dependencies = [replace(d, dep_type="dev") for d in result.dependencies]
     return result

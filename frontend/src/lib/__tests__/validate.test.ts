@@ -40,10 +40,15 @@ describe('validateFiles', () => {
     expect(r.errors).toEqual([]);
   });
   it('rejects unsupported names', () => {
-    const r = validateFiles([], [f('package-lock.json'), f('notes.txt'), f('Cargo.toml')]);
+    const r = validateFiles([], [f('Pipfile.lock'), f('notes.txt'), f('Cargo.toml')]);
     expect(r.accepted).toHaveLength(0);
     expect(r.errors).toHaveLength(3);
-    expect(r.errors[0]).toMatch(/package-lock\.json/);
+    expect(r.errors[0]).toMatch(/Pipfile\.lock/);
+  });
+  it('accepts lock files, which may be up to 5 MB', () => {
+    const r = validateFiles([], [f('package-lock.json', 4_000_000), f('yarn.lock'), f('pnpm-lock.yaml'), f('bun.lock'), f('uv.lock', 5_000_001)]);
+    expect(r.accepted.map((x) => x.name)).toEqual(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock']);
+    expect(r.errors).toEqual(['uv.lock: larger than 5 MB.']);
   });
   it('rejects files over 1 MB', () => {
     expect(MAX_FILE_BYTES).toBe(1_000_000);

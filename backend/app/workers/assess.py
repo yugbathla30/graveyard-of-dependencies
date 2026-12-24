@@ -18,19 +18,23 @@ from app.db.models import HealthSnapshot, Package
 from app.db.session import session_scope
 from app.domain import (MODEL_VERSION, PackageSignals, SourceRef, Vulnerability, _pdt, health_to_dict,
                         signals_from_dict, signals_to_dict)
-from app.services.providers.base import NotFound, ProviderError, RateLimited, ResponseTooLarge
+from app.services.providers.base import BadCredentials, NotFound, ProviderError, RateLimited
+from app.services.providers.github import GRAPHQL_BATCH
 from app.workers.runner import SingleFlight, fetch_many
 
 log = logging.getLogger("graveyard.assess")
 
-GH_BATCH = 10
+GH_PARALLEL = 4  # GraphQL queries at a time: GitHub also limits the total effort per minute
+GH_GIVE_UP = 3   # batches without any answer before the rest of the scan goes on without GitHub
+TOKEN_REJECTED = "GitHub rejected the token in GITHUB_TOKEN. Check that it is correct and has not expired."
 OSV_BATCH = 500
 SIGNAL_FIELDS = {f.name for f in dc_fields(PackageSignals)}
 REG_FIELDS = {"latest_version", "release_dates", "first_release", "deprecated", "deprecation_message", "description",
               "keywords", "license"}
-REPO_FIELDS = {"repo_status", "stars", "last_commit", "commits_last_365d", "commits_prev_365d",
+REPO_FIELDS = {"repo_status", "repo_name", "open_items", "stars", "last_commit", "commits_last_365d", "commits_prev_365d",
                "commit_authors_recent", "commit_authors_prior", "contributors_count", "open_issues", "open_prs",
-               "closed_issues_last_365d", "merged_prs_last_365d", "median_issue_response_days"}
+               "closed_issues_last_365d", "merged_prs_last_365d", "median_issue_response_days",
+               "bot_commits_recent", "bot_commits_prior", "last_human_commit", "recent_authors_sampled", "estimated"}
 
 
 def utcnow() -> datetime:
@@ -71,13 +75,13 @@ class PkgState:
     cached: Optional[Dict[str, Any]] = None                   # row snapshot when fresh and complete
     # per-assessment
     constraint: str = ""
+    locked: Optional[str] = None                              # version from a lock file
     dep_type: str = "prod"
     resolved: Optional[str] = None
     direct: bool = False
     depth: int = 0
     repo_data: Optional[Dict[str, Any]] = None
     repo_error: Optional[str] = None
-    vulns: Optional[List[Vulnerability]] = None
     vulns_error: bool = False
     dirty: bool = False
     package_id: Optional[int] = None
@@ -107,7 +111,7 @@ def _dt(v: Any) -> Any:
 
 def _coerce(fields: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(fields)
-    for k in ("first_release", "last_commit"):
+    for k in ("first_release", "last_commit", "last_human_commit"):
         if k in out:
             out[k] = _dt(out[k])
     if "release_dates" in out:
@@ -128,7 +132,8 @@ class Assessor:
         self._progress = progress
         self.total = 0
         self.done = 0
-        self._gh_blocked = False
+        self._gh_stop: Optional[ProviderError] = None  # set once GitHub refuses, so it is not asked again
+        self._gh_failures = 0
         self._warned: set = set()
 
     # ------------------------------------------------------------------ helpers
@@ -172,7 +177,7 @@ class Assessor:
         if st.fetched_at is not None or st.error is not None:
             return
         async with self._sem:
-            payload = await self.ctx.flights.do(("reg", st.key), lambda: self._load_registry(st.ecosystem, st.norm, st.display))
+            payload = await self.ctx.flights.do(("reg", st.key), lambda: self._load_registry(st))
         st.fields = payload["fields"]
         st.meta = payload["meta"]
         st.repo = payload["repo"]
@@ -200,13 +205,15 @@ class Assessor:
                     "confidence": row.confidence, "deterioration_level": row.deterioration_level}
         return self._db(q)
 
-    async def _load_registry(self, ecosystem: str, norm: str, display: str) -> Dict[str, Any]:
+    async def _load_registry(self, st: PkgState) -> Dict[str, Any]:
+        ecosystem, norm, display = st.ecosystem, st.norm, st.display
         from app.core.security import extract_github_repo
         from app.services import extract
 
         row = self._cache_row(ecosystem, norm)
+        # A row scored by another model version is refetched: its signals may lack what this version needs.
         if row and row["signals"] and row["health"] and not row["fetch_error"] and row["fetched_at"] \
-                and self.now - row["fetched_at"] < self._ttl():
+                and row["health"].get("model_version") == MODEL_VERSION and self.now - row["fetched_at"] < self._ttl():
             meta = (row["signals"] or {}).get("_registry") or {}
             if not meta.get("partial") and meta.get("versions"):
                 repo = None
@@ -234,8 +241,10 @@ class Assessor:
                 dist_tags = dict(fields.get("dist_tags") or {})
                 latest = fields.get("latest_version")
                 deps: Dict[str, Dict[str, str]] = {}
-                if latest:
-                    deps[latest] = dict(extract.dependencies_of(doc, latest) or {})
+                # Keep the dependencies of the version in use as well, so expanding it needs no second download.
+                used = self._pick_version(st, versions, dist_tags, latest)
+                for v in {latest, used} - {None}:
+                    deps[v] = dict(extract.dependencies_of(doc, v) or {})
                 meta = {"versions": versions, "dist_tags": dist_tags, "deps": deps, "doc_partial": doc_partial,
                         "partial": doc_partial}
             else:
@@ -266,16 +275,22 @@ class Assessor:
         self._tick(total_delta=len(todo))
         await asyncio.gather(*(self.ensure_registry(s) for s in todo))
 
-    def resolve(self, st: PkgState, constraint: str) -> Optional[str]:
+    @staticmethod
+    def _pick_version(st: PkgState, versions: List[str], dist_tags: Optional[dict], latest: Optional[str]) -> Optional[str]:
+        """The locked version when there is one, else the newest version the constraint allows."""
         from app.services.versions import resolve_version
 
-        if not st.usable:
-            return None
-        sig_latest = st.latest
+        if st.locked:
+            return st.locked
         try:
-            return resolve_version(st.ecosystem, constraint, st.versions, st.meta.get("dist_tags") or None, sig_latest)
+            return resolve_version(st.ecosystem, st.constraint, versions, dist_tags or None, latest)
         except Exception:  # noqa: BLE001 - unparsable constraint => unknown
             return None
+
+    def resolve(self, st: PkgState) -> Optional[str]:
+        if not st.usable:
+            return None
+        return self._pick_version(st, st.versions, st.meta.get("dist_tags"), st.latest)
 
     # ------------------------------------------------------------------ dependencies of a version
     async def deps_for(self, st: PkgState, version: Optional[str]) -> Dict[str, str]:
@@ -322,32 +337,37 @@ class Assessor:
         repos = list(dict.fromkeys(s.repo for s in wanted))  # type: ignore[misc]
 
         async def chunk_fetch(chunk: List[Tuple[str, str]]) -> Dict[Any, Any]:
-            if self._gh_blocked:
-                return {k: RateLimited("GitHub rate limit reached") for k in chunk}
+            if self._gh_stop is not None:
+                return {k: self._gh_stop for k in chunk}
             try:
                 got = await gh.fetch_repos(chunk, self.now)
-            except RateLimited as exc:
-                self._gh_blocked = True
+            except (RateLimited, BadCredentials) as exc:
+                self._gh_stop = exc
                 return {k: exc for k in chunk}
             except ProviderError as exc:
+                self._gh_failures += 1
+                if self._gh_failures >= GH_GIVE_UP:
+                    self._gh_stop = exc
                 return {k: exc for k in chunk}
             except Exception as exc:  # noqa: BLE001
                 log.warning("github fetch crashed: %s", type(exc).__name__)
                 return {k: ProviderError("GitHub unavailable") for k in chunk}
+            self._gh_failures = 0
             return dict(got or {})
 
         async def batch(keys: List[Tuple[str, str]]) -> Dict[Any, Any]:
-            chunks = [keys[i:i + GH_BATCH] for i in range(0, len(keys), GH_BATCH)]
+            chunks = [keys[i:i + GRAPHQL_BATCH] for i in range(0, len(keys), GRAPHQL_BATCH)]
+            slots = asyncio.Semaphore(GH_PARALLEL) if gh.has_token else self._sem
             out: Dict[Any, Any] = {}
 
             async def run(c):
-                async with self._sem:
+                async with slots:
                     out.update(await chunk_fetch(c))
             await asyncio.gather(*(run(c) for c in chunks))
             return out
 
         results = await fetch_many(self.ctx.flights, "gh", repos, batch)
-        limited = failed = missing = 0
+        limited = failed = missing = cut = 0
         for st in wanted:
             r = results.get(st.repo)
             if isinstance(r, RateLimited):
@@ -362,32 +382,35 @@ class Assessor:
             else:
                 st.repo_data = {k: v for k, v in _coerce(r).items() if k in REPO_FIELDS}
                 st.dirty = True
+                if r.get("missing"):
+                    cut += 1
+                    st.repo_error = "incomplete"
         if limited:
             self.warn(f"GitHub rate limit reached: repository signals are missing for {limited} package(s)."
                       + ("" if gh.has_token else " Set GITHUB_TOKEN for higher limits."), partial=True, once="gh-rate")
         if failed or missing:
-            self.warn(f"GitHub data was unavailable for {failed + missing} package(s).", partial=True, once="gh-fail")
+            why = f" {TOKEN_REJECTED}" if isinstance(self._gh_stop, BadCredentials) else ""
+            self.warn(f"GitHub data was unavailable for {failed + missing} package(s).{why}", partial=True, once="gh-fail")
+        if cut:
+            self.warn(f"GitHub answered only in part for {cut} package(s). What is missing was left out of their "
+                      "score, not counted against them.", partial=True, once="gh-part")
 
     # ------------------------------------------------------------------ stage: OSV
-    def _vuln_version(self, st: PkgState) -> Optional[str]:
-        return st.resolved or st.latest
+    @staticmethod
+    def _vuln_versions(st: PkgState) -> List[str]:
+        """The version in use, plus the latest one: the package's own page and history describe the latest."""
+        return [v for v in dict.fromkeys((st.resolved or st.latest, st.latest)) if v]
 
     async def collect_vulns(self, states: List[PkgState]) -> None:
         if not self.s.osv_enabled:
             return
-        todo: List[PkgState] = []
+        todo: List[Tuple[PkgState, str]] = []
         for st in states:
-            v = self._vuln_version(st) if st.usable else None
-            if not v:
-                continue
-            known = (st.meta.get("vulns") or {}).get(v)
-            if known is not None:  # remembered from an earlier scan of the same version: no OSV call
-                st.vulns = [Vulnerability(**d) for d in known]
-            else:
-                todo.append(st)
+            known = st.meta.get("vulns") or {}  # remembered versions need no OSV call
+            todo += [(st, v) for v in (self._vuln_versions(st) if st.usable else []) if v not in known]
         if not todo:
             return
-        keys = list(dict.fromkeys((s.ecosystem, s.norm, self._vuln_version(s)) for s in todo))
+        keys = list(dict.fromkeys((st.ecosystem, st.norm, v) for st, v in todo))
 
         async def batch(chunk_keys):
             chunks = [chunk_keys[i:i + OSV_BATCH] for i in range(0, len(chunk_keys), OSV_BATCH)]
@@ -407,25 +430,25 @@ class Assessor:
             return out
 
         results = await fetch_many(self.ctx.flights, "osv", keys, batch)
-        failed = 0
-        for st in todo:
-            v = self._vuln_version(st)
+        failed = set()
+        for st, v in todo:
             r = results.get((st.ecosystem, st.norm, v))
             if isinstance(r, Exception) or r is None:
                 st.vulns_error = True
-                failed += 1
+                failed.add(st.key)
                 continue
-            st.vulns = list(r)
             st.meta.setdefault("vulns", {})[v] = [_vuln_dict(x) for x in r]
-            st.dirty = True  # new vulnerability data for this version => (re)score
+            st.dirty = True  # new vulnerability data => (re)score and store
         if failed:
-            self.warn(f"Vulnerability data (OSV) was unavailable for {failed} package(s).", partial=True, once="osv-fail")
+            self.warn(f"Vulnerability data (OSV) was unavailable for {len(failed)} package(s).", partial=True, once="osv-fail")
 
     # ------------------------------------------------------------------ stage: score + persist
-    def build_signals(self, st: PkgState) -> PackageSignals:
+    def build_signals(self, st: PkgState, version: Optional[str]) -> PackageSignals:
+        """Signals for ``st`` with the vulnerabilities that affect ``version``."""
         if st.cached is not None:  # re-score a cached package against newly fetched vulnerability data
-            sig = signals_from_dict({k: v for k, v in dict(st.cached["signals"]).items() if k != "_registry"})
-            sig.now = self.now
+            sig = signals_from_dict(st.cached["signals"])
+            if st.dirty:
+                sig.now = self.now  # else keep the stored evaluation time, so the stored score still fits
             if st.repo_data:
                 for k, v in st.repo_data.items():
                     setattr(sig, k, v)
@@ -440,11 +463,7 @@ class Assessor:
                                                 registry_url(st.ecosystem, st.display), st.fetched_at or self.now)
             if repo_url and st.repo_data:
                 sig.sources["repository"] = SourceRef("github", repo_url, self.now)
-        if st.vulns is not None:
-            sig.vulnerabilities = list(st.vulns)
-            sig.vulns_checked = True
-            sig.sources["vulnerabilities"] = SourceRef("osv", "https://osv.dev/", self.now)
-        return sig
+        return at_version(sig, st.meta, version, self.now)
 
     def score_and_save(self, states: List[PkgState]) -> None:
         from app.services.scoring.dvi import score
@@ -462,20 +481,19 @@ class Assessor:
         if st.error is not None:
             self._save_error(st)
             return
+        used = st.resolved or st.latest
+        if used != st.latest or (st.cached is not None and not st.dirty):
+            st.info = _info(self.build_signals(st, used), score)
         if st.cached is not None and not st.dirty:
-            c = st.cached
-            sigd = c["signals"] or {}
-            st.package_id = c["id"]
-            st.info = self._info_from(c["dvi"], c["classification"], c["confidence"], c["deterioration_level"], sigd,
-                                      st.resolved or st.latest, st.meta)
+            st.package_id = st.cached["id"]
             return
-        sig = self.build_signals(st)
+        sig = self.build_signals(st, st.latest)
         health = score(sig)
+        if used == st.latest:
+            st.info = _info(sig, lambda _: health)
         st.meta["partial"] = bool(st.meta.get("doc_partial") or st.repo_error or st.vulns_error)
         st.meta["repo_collected"] = bool(st.repo_data is not None or st.repo is None or st.meta.get("repo_collected"))
         sigd = signals_to_dict(sig)
-        st.info = self._info_from(health.dvi, health.classification, health.confidence,
-                                  health.deterioration.level, sigd, st.resolved or st.latest, st.meta)
         hd = health_to_dict(health)
         signals_json = dict(sigd)
         last_rel = max(sig.release_dates).isoformat() if sig.release_dates else None
@@ -511,18 +529,6 @@ class Assessor:
             return row.id
         st.package_id = self._write_retry(write)
 
-    @staticmethod
-    def _info_from(dvi, classification, confidence, det, sigd, version, meta) -> Dict[str, Any]:
-        vulns = (meta.get("vulns") or {}).get(version) if version else None
-        if vulns is None:
-            vulns = (sigd or {}).get("vulnerabilities") or []
-        return {
-            "dvi": dvi, "classification": classification, "confidence": confidence, "deterioration_level": det,
-            "deprecated": bool((sigd or {}).get("deprecated")),
-            "archived": (sigd or {}).get("repo_status") == "archived",
-            "vuln_ids": sorted({v["id"] for v in vulns}),
-        }
-
     def _get_or_create(self, session, st: PkgState) -> Package:
         row = session.scalar(select(Package).where(Package.ecosystem == st.ecosystem, Package.normalized_name == st.norm))
         if row is None:
@@ -557,6 +563,31 @@ class Assessor:
         await self.collect_repos(states)
         await self.collect_vulns(states)
         self.score_and_save(states)
+
+
+def at_version(sig: PackageSignals, meta: Dict[str, Any], version: Optional[str], now: datetime) -> PackageSignals:
+    """Point ``sig`` at the vulnerabilities known for ``version`` (in place). Unknown means not checked."""
+    known = (meta.get("vulns") or {}).get(version) if version else None
+    if known is not None:
+        sig.vulnerabilities = [Vulnerability(**d) for d in known]
+        sig.vulns_checked = True
+        sig.sources["vulnerabilities"] = SourceRef("osv", "https://osv.dev/", now)
+    elif version != sig.latest_version:
+        sig.vulnerabilities, sig.vulns_checked = [], False
+        sig.sources.pop("vulnerabilities", None)
+    return sig
+
+
+def _info(sig: PackageSignals, score) -> Dict[str, Any]:
+    """What the project keeps about one dependency: health and vulnerabilities of the version it uses."""
+    h = score(sig)
+    return {
+        "dvi": h.dvi, "classification": h.classification, "confidence": h.confidence,
+        "deterioration_level": h.deterioration.level, "deprecated": sig.deprecated,
+        "archived": sig.repo_status == "archived", "disabled": sig.repo_status == "disabled",
+        "vulns": [_vuln_dict(v) for v in sig.vulnerabilities] if sig.vulns_checked else None,
+        "vuln_ids": sorted({v.id for v in sig.vulnerabilities}),
+    }
 
 
 def _vuln_dict(v: Vulnerability) -> Dict[str, Any]:

@@ -53,7 +53,14 @@ export function ScanPage({ id }: { id: string }) {
           <div class="card__head"><h2>Manifests found</h2></div>
           <ul class="bullets">
             {scan.manifests.map((m) => (
-              <li key={m} class="mono">{m}</li>
+              <li key={m.path}>
+                <span class="mono">{m.path}</span>
+                <span class="small muted">
+                  {m.error
+                    ? ` · ${m.error}`
+                    : ` · ${m.dependencies} ${m.dependencies === 1 ? 'dependency' : 'dependencies'}${m.lock ? `, versions from ${m.lock}` : ''}`}
+                </span>
+              </li>
             ))}
           </ul>
         </section>

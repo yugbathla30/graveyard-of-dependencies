@@ -1,38 +1,43 @@
 {
+  "nameWithOwner": "octo/widget",
   "isArchived": false,
   "isDisabled": false,
   "stargazerCount": 4821,
-  "openIssues": {"totalCount": 37},
+  "openIssues": {"totalCount": 1},
   "openPrs": {"totalCount": 12},
-  "closedIssues": {"totalCount": 144},
-  "mergedPrs": {"nodes": [
-    {"mergedAt": "2026-05-10T09:00:00Z"},
-    {"mergedAt": "2026-01-02T12:00:00Z"},
-    {"mergedAt": "2025-06-02T00:00:00Z"},
-    {"mergedAt": "2025-05-31T23:59:59Z"},
-    {"mergedAt": null}
+  "closedIssues": {"totalCount": 2, "nodes": [
+    {"closedAt": "2026-04-03T00:00:00Z"},
+    {"closedAt": "2024-01-01T00:00:00Z"}
+  ]},
+  "mergedPrs": {"totalCount": 4, "nodes": [
+    {"mergedAt": "2026-05-10T09:00:00Z", "updatedAt": "2026-05-10T09:00:00Z"},
+    {"mergedAt": "2026-01-02T12:00:00Z", "updatedAt": "2026-01-02T12:00:00Z"},
+    {"mergedAt": "2025-06-02T00:00:00Z", "updatedAt": "2025-06-02T00:00:00Z"},
+    {"mergedAt": "2025-05-31T23:59:59Z", "updatedAt": "2025-05-31T23:59:59Z"}
   ]},
   "mentionable": {"totalCount": 93},
+  "recentIssues": {"totalCount": 3, "nodes": [
+    {"createdAt": "2023-12-01T00:00:00Z", "closedAt": "2024-01-01T00:00:00Z", "author": {"__typename": "User", "login": "u0"},
+     "comments": {"totalCount": 0, "nodes": []}},
+    {"createdAt": "2026-03-01T00:00:00Z", "closedAt": null, "author": {"__typename": "User", "login": "u2"},
+     "comments": {"totalCount": 0, "nodes": []}},
+    {"createdAt": "2026-04-01T00:00:00Z", "closedAt": "2026-04-03T00:00:00Z", "author": {"__typename": "User", "login": "u1"},
+     "comments": {"totalCount": 1, "nodes": [
+       {"createdAt": "2026-04-02T00:00:00Z", "author": {"__typename": "User", "login": "ada"}}
+     ]}}
+  ]},
   "defaultBranchRef": {"target": {
-    "recentCount": {"totalCount": 212},
-    "priorCount": {"totalCount": 180},
-    "recentCommits": {"nodes": [
+    "committedDate": "2026-05-28T10:00:00Z",
+    "recentCommits": {"totalCount": 5, "nodes": [
       {"committedDate": "2026-05-28T10:00:00Z", "author": {"name": "Ada Lovelace", "user": {"login": "ada"}}},
       {"committedDate": "2026-05-20T10:00:00Z", "author": {"name": "Ada Lovelace", "user": {"login": "ada"}}},
       {"committedDate": "2026-04-02T10:00:00Z", "author": {"name": "Bob Builder", "user": null}},
-      {"committedDate": "2026-03-02T10:00:00Z", "author": {"name": "  ", "user": null}},
-      {"committedDate": "2026-02-02T10:00:00Z", "author": null}
+      {"committedDate": "2026-03-02T10:00:00Z", "author": {"name": "dependabot[bot]", "user": null}},
+      {"committedDate": "2026-02-02T10:00:00Z", "author": {"name": "Carol", "user": {"login": "carol"}}}
     ]},
-    "priorCommits": {"nodes": [
+    "priorCommits": {"totalCount": 2, "nodes": [
       {"committedDate": "2025-03-01T10:00:00Z", "author": {"name": "Ada Lovelace", "user": {"login": "ada"}}},
       {"committedDate": "2025-02-01T10:00:00Z", "author": {"name": "Carol", "user": {"login": "carol"}}}
-    ]},
-    "lastCommit": {"nodes": [{"committedDate": "2026-05-28T10:00:00Z"}]}
-  }},
-  "recentIssues": {"nodes": [
-    {"createdAt": "2026-04-01T00:00:00Z", "closedAt": "2026-04-03T00:00:00Z", "author": {"login": "u1"},
-     "comments": {"nodes": [{"createdAt": "2026-04-02T00:00:00Z", "author": {"login": "ada"}}]}},
-    {"createdAt": "2026-03-01T00:00:00Z", "closedAt": null, "author": {"login": "u2"},
-     "comments": {"nodes": []}}
-  ]}
+    ]}
+  }}
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from sqlalchemy import func, select
@@ -8,7 +9,7 @@ from sqlalchemy import func, select
 from app.db.models import (DependencyEdge, HealthSnapshot, Notification, Package, Project, ProjectDependency, Scan)
 from app.db.session import session_scope
 from app.domain import Vulnerability
-from app.services.providers.base import NotFound, ProviderError, RateLimited
+from app.services.providers.base import BadCredentials, NotFound, ProviderError, RateLimited
 from app.workers.assess import PipelineContext
 from app.workers.pipeline import STAGES, run_scan
 
@@ -103,7 +104,8 @@ async def test_github_scan_discovers_manifests(settings, session_factory, clock,
     providers = standard_providers()
     paths = ["package.json", "README.md", "packages/web/package.json", "node_modules/x/package.json",
              "vendor/pkg/requirements.txt", "a/b/c/d/e/f/g/package.json", "requirements/dev.txt", "docs/notes.txt",
-             "package-lock.json", "build/package.json", ".venv/lib/pyproject.toml"]
+             "package-lock.json", "build/package.json", ".venv/lib/pyproject.toml",
+             "test/fixtures/old-app/package.json", "src/__fixtures__/package.json", "internal/testdata/pyproject.toml"]
     providers.github = FakeGithub(trees={("o", "r"): ("main", paths)}, files={
         ("o", "r", "package.json"): '{"dependencies": {"lodash": "^4"}}',
         ("o", "r", "packages/web/package.json"): '{"dependencies": {"lodash": "^4", "jest": "*"}}',
@@ -240,15 +242,15 @@ async def test_cache_expires_after_ttl(ctx, session_factory, make_scan, provider
     assert all(a > b for a, b in zip(after, before))
 
 
-async def test_cache_hit_with_new_version_queries_only_osv(ctx, session_factory, make_scan, providers, clock):
+async def test_version_already_checked_as_latest_needs_no_requests(ctx, session_factory, make_scan, providers, clock):
     await run_scan(make_scan(files={"package.json": '{"dependencies": {"lodash": "4.17.20"}}'}, name="a"), ctx)
     n_npm, osv_calls = len(providers.npm.calls), len(providers.osv.calls)
-    providers.osv.vulns[("npm", "lodash")] = [Vulnerability(id="GHSA-x", severity="high", fixed_in="4.17.21")]
+    assert set(providers.osv.calls[-1]) == {("npm", "lodash", "4.17.20"), ("npm", "lodash", "4.17.21")}
     clock.advance(hours=1)
     sid = make_scan(files={"package.json": '{"dependencies": {"lodash": "4.17.21"}}'}, name="b")
     await run_scan(sid, ctx)
     assert len(providers.npm.calls) == n_npm  # registry not refetched
-    assert len(providers.osv.calls) == osv_calls + 1  # new version => one OSV query
+    assert len(providers.osv.calls) == osv_calls  # the latest version was checked along with 4.17.20
     assert deps_of(session_factory, sid)[("npm", "lodash")].resolved_version == "4.17.21"
 
 
@@ -435,6 +437,32 @@ async def test_failed_github_rate_limited_on_tree(ctx, session_factory, make_sca
     await run_scan(sid, ctx)
     sc = scan_of(session_factory, sid)
     assert sc.status == "failed" and "rate limit" in sc.error.lower()
+
+
+async def test_rejected_token_is_named_as_the_cause(ctx, session_factory, make_scan, providers):
+    """A wrong or expired GITHUB_TOKEN used to read "Try again later", which can never help."""
+    async def refused(owner, repo):
+        raise BadCredentials("api.github.com: HTTP 401")
+    providers.github.get_default_tree = refused
+    sid = make_scan(repo="o/r")
+    await run_scan(sid, ctx)
+    sc = scan_of(session_factory, sid)
+    assert sc.status == "failed" and "rejected the token in GITHUB_TOKEN" in sc.error and "later" not in sc.error
+
+
+async def test_rejected_token_is_named_in_the_warning_and_not_retried(settings, session_factory, clock, make_scan):
+    names = [f"p{i}" for i in range(35)]
+    providers = standard_providers(github=FakeGithub())
+    providers.npm.docs = {n: npm_doc(n, repo=f"o/{n}") for n in names}
+    providers.github.fail = BadCredentials("api.github.com: HTTP 401")
+    settings.fetch_concurrency = 1
+    ctx = PipelineContext(settings, session_factory, providers, clock=clock)
+    sid = make_scan(files={"package.json": json.dumps({"dependencies": {n: "*" for n in names}})})
+    await run_scan(sid, ctx)
+    sc = scan_of(session_factory, sid)
+    assert sc.status == "partially_completed"
+    assert [w for w in sc.warnings if "35 package(s)" in w and "rejected the token in GITHUB_TOKEN" in w]
+    assert len(providers.github.fetch_calls) == 1  # GitHub locks out clients that keep sending a bad token
 
 
 async def test_failed_all_manifests_unparsable(ctx, session_factory, make_scan):

@@ -209,3 +209,23 @@ async def test_fetch_many_failure_reaches_all_waiters():
     b = asyncio.ensure_future(fetch_many(sf, "ns", ["a"], batch))
     ra, rb = await asyncio.gather(a, b)
     assert isinstance(ra["a"], ValueError) and isinstance(rb["a"], ValueError)
+
+
+async def test_wait_idle_does_not_spin_on_finished_tasks(settings, session_factory, providers, monkeypatch):
+    """A finished task stays in the set until its callback runs. gather() does not yield for finished tasks since
+    Python 3.12, so wait_idle() has to, or the callback never gets its turn and the process hangs."""
+    runner = JobRunner(settings, session_factory, providers)
+    loop = asyncio.get_running_loop()
+    finished = loop.create_future()
+    finished.set_result(None)
+    runner._tasks.add(finished)
+    loop.call_soon(runner._tasks.discard, finished)
+    calls, gather = [], asyncio.gather
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        assert len(calls) < 10, "wait_idle() is spinning"  # fail instead of hanging
+        return gather(*args, **kwargs)
+    monkeypatch.setattr(asyncio, "gather", counting)
+    await runner.wait_idle(5)
+    assert not runner._tasks

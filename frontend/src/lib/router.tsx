@@ -48,6 +48,11 @@ export function matchPath(pattern: string, path: string): Record<string, string>
   return params;
 }
 
+/** Package page, at the version a project uses when that is known. */
+export function packagePath(id: number, version?: string | null): string {
+  return `/packages/${id}${stringifyQuery({ version })}`;
+}
+
 const EVENT = 'gd:navigate';
 
 export interface Loc {

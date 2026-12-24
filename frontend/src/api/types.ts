@@ -9,6 +9,15 @@ export type Severity = 'critical' | 'high' | 'moderate' | 'low' | 'unknown';
 
 export type Counts = Record<Classification, number>;
 
+export interface ManifestOut {
+  path: string;
+  ecosystem: Ecosystem;
+  dependencies: number;
+  error: string | null;
+  /** Lock file that supplied versions for this manifest, when there was one. */
+  lock?: string;
+}
+
 export interface ScanOut {
   id: number;
   project_id: number;
@@ -21,7 +30,7 @@ export interface ScanOut {
   finished_at: string | null;
   error: string | null;
   warnings: string[];
-  manifests: string[];
+  manifests: ManifestOut[];
 }
 
 export interface ScanAccepted {
@@ -69,6 +78,8 @@ export interface DependencyRow {
   dep_type: string;
   source_files: string[];
   skipped_reason: string | null;
+  /** true: from a lock file. false: newest version the constraint allows. null: scan made before this was recorded. */
+  locked?: boolean | null;
 }
 
 export interface Paged<T> {
@@ -93,7 +104,7 @@ export interface ProjectHealth {
   confidence_avg: number | null;
   coverage: Record<string, number | boolean | null>;
   top_risks: DependencyRow[];
-  history: { scan_id: number; finished_at: string | null; overall_dvi: number | null }[];
+  history: { scan_id: number; finished_at: string | null; overall_dvi: number | null; model_version?: string }[];
 }
 
 export interface GraphNode {
@@ -107,6 +118,7 @@ export interface GraphNode {
   blast_radius: number;
   /** Not in the contract; used when the backend supplies it. */
   package_id?: number | null;
+  resolved_version?: string | null;
 }
 export interface GraphEdge {
   source: string;
@@ -167,11 +179,14 @@ export interface Signals {
   repo_status?: string | null;
   stars?: number | null;
   last_commit?: string | null;
+  last_human_commit?: string | null;
   commits_last_365d?: number | null;
   commits_prev_365d?: number | null;
   contributors_count?: number | null;
   open_issues?: number | null;
   open_prs?: number | null;
+  /** Open issues and pull requests together, when GitHub gave only the sum (without a token). */
+  open_items?: number | null;
   vulns_checked?: boolean;
   sources?: Record<string, SourceRef>;
 }
@@ -182,6 +197,8 @@ export interface PackageDetail {
   name: string;
   description: string | null;
   latest_version: string | null;
+  /** Version the health and vulnerabilities on this response describe. */
+  assessed_version?: string | null;
   repo_url: string | null;
   registry_url: string | null;
   license: string | null;
@@ -189,7 +206,7 @@ export interface PackageDetail {
   signals: Signals;
   vulnerabilities: Vulnerability[];
   fetched_at: string | null;
-  used_by: { project_id: number; name: string }[];
+  used_by: { project_id: number; name: string; resolved_version?: string | null; dvi?: number | null }[];
 }
 
 export interface PackageRow {
@@ -244,6 +261,8 @@ export interface NotificationOut {
   message: string;
   created_at: string;
   read: boolean;
+  /** Version the project uses now; the alert is about that version. */
+  resolved_version?: string | null;
 }
 
 export interface Overview {

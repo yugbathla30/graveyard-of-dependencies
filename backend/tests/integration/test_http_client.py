@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from app.services.providers.base import NotFound, ProviderError, RateLimited, ResponseTooLarge
+from app.services.providers.base import BadCredentials, NotFound, ProviderError, RateLimited, ResponseTooLarge
 from app.services.providers.http import ALLOWED_HOSTS, HttpClient
 
 
@@ -103,6 +103,20 @@ async def test_retry_after_honoured_and_capped(client, sleeper):
 
 
 @respx.mock
+async def test_github_asking_for_a_pause_is_not_a_refusal(client, sleeper):
+    respx.get(URL).mock(side_effect=[httpx.Response(403, headers={"Retry-After": "60"}), httpx.Response(200, json=[1])])
+    assert await client.get_json(URL) == [1] and sleeper.calls == [60.0]
+
+
+@respx.mock
+async def test_a_long_pause_is_not_waited_for(client, sleeper):
+    route = respx.get(URL).respond(403, headers={"Retry-After": "900"})
+    with pytest.raises(RateLimited):
+        await client.get_json(URL)
+    assert route.call_count == 1 and sleeper.calls == []
+
+
+@respx.mock
 async def test_429_exhausted_is_rate_limited(client):
     respx.get(URL).respond(429, headers={"Retry-After": "1"})
     with pytest.raises(RateLimited):
@@ -124,6 +138,7 @@ async def test_other_4xx_is_provider_error_without_retry(client, status):
     with pytest.raises(ProviderError) as ei:
         await client.get_json(URL)
     assert not isinstance(ei.value, (NotFound, RateLimited))
+    assert isinstance(ei.value, BadCredentials) is (status == 401)
     assert route.call_count == 1
 
 

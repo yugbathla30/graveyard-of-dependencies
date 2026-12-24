@@ -2,7 +2,7 @@ import { useRef, useState } from 'preact/hooks';
 import { api, ApiError } from '../api/client';
 import type { ScanAccepted } from '../api/types';
 import { navigate } from '../lib/router';
-import { MAX_FILES, validateFiles, validateRepoInput } from '../lib/validate';
+import { isLockName, MAX_FILES, validateFiles, validateRepoInput } from '../lib/validate';
 
 export const EXAMPLE_REPO = 'expressjs/express';
 
@@ -55,6 +55,8 @@ export function ScanForm({ showExample = false }: { showExample?: boolean }) {
       setBusy(null);
     }
   }
+
+  const onlyLocks = files.every((f) => isLockName(f.name));
 
   return (
     <div class="scanbox">
@@ -129,7 +131,7 @@ export function ScanForm({ showExample = false }: { showExample?: boolean }) {
           multiple
           tabIndex={-1}
           aria-label="Choose manifest files"
-          accept=".json,.toml,.txt"
+          accept=".json,.toml,.txt,.lock,.yaml"
           onClick={(e) => e.stopPropagation()}
           onChange={(e) => {
             const el = e.target as HTMLInputElement;
@@ -141,7 +143,7 @@ export function ScanForm({ showExample = false }: { showExample?: boolean }) {
           Choose manifest files
         </button>
         <span class="hint">
-          Drop package.json, pyproject.toml or requirements*.txt here. Up to {MAX_FILES} files, 1 MB each.
+          Drop package.json, pyproject.toml or requirements*.txt here. Add the lock file (package-lock.json, yarn.lock, pnpm-lock.yaml, bun.lock, poetry.lock, uv.lock) to check the versions you really have installed. Up to {MAX_FILES} files.
         </span>
       </div>
 
@@ -166,9 +168,10 @@ export function ScanForm({ showExample = false }: { showExample?: boolean }) {
           ))}
         </ul>
       )}
+      {files.length > 0 && onlyLocks && <p class="hint">A lock file lists every installed package but not which ones you chose. Add the matching package.json or pyproject.toml too.</p>}
       {uploadErr && <p class="err">{uploadErr}</p>}
       <div>
-        <button class="btn" type="button" disabled={!files.length || busy !== null} aria-busy={busy === 'files'} onClick={upload}>
+        <button class="btn" type="button" disabled={!files.length || onlyLocks || busy !== null} aria-busy={busy === 'files'} onClick={upload}>
           Upload manifests
         </button>
       </div>

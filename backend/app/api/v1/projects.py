@@ -14,9 +14,10 @@ from app.core.security import parse_github_repo_url
 from app.db.models import DependencyEdge, Package, Project, ProjectDependency, Scan
 from app.db.session import session_scope
 from app.domain import CLASSIFICATIONS, ECOSYSTEMS, DEP_TYPES, InvalidRepoURL, ManifestError
+from app.services.parsers.locks import MAX_LOCK_BYTES, is_lock_file, parse_lock
 from app.workers.scheduler import create_scan_for_project
 
-from .common import (DONE_STATUSES, dependency_row, deps_with_packages, factory_of, get_project_or_404, iso,
+from .common import (DONE_STATUSES, dep_health, dependency_row, deps_with_packages, factory_of, get_project_or_404, iso,
                      latest_done_scan, null_last_sort, project_out, rate_limit, require_auth, scan_out, summarize)
 from .report import build_report, to_markdown
 
@@ -40,7 +41,7 @@ def _queue(request: Request, session, project: Project) -> Scan:
 async def _read_upload(request: Request) -> Dict[str, Any]:
     st = request.app.state.settings
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > st.max_upload_bytes * st.max_files + 65536:
+    if declared.isdigit() and int(declared) > st.max_upload_bytes * st.max_files + MAX_LOCK_BYTES + 65536:
         raise HTTPException(413, "Upload too large.")
     try:
         form = await request.form(max_files=1000, max_fields=50)
@@ -56,19 +57,32 @@ async def _read_upload(request: Request) -> Dict[str, Any]:
     from app.services.parsers import is_supported_manifest, parse_manifest
 
     files: List[Dict[str, str]] = []
+    locks: List[Dict[str, Any]] = []
     for up in uploads:
         fname = (up.filename or "").replace("\\", "/")
         path = fname.rsplit("/", 1)[-1] if "/" in fname else fname
-        if not path or not is_supported_manifest(path):
-            raise HTTPException(415, f"Unsupported file '{path[:80]}'. Upload package.json, requirements*.txt or pyproject.toml.")
-        data = await up.read(st.max_upload_bytes + 1)
-        if len(data) > st.max_upload_bytes:
-            raise HTTPException(413, f"'{path[:80]}' is larger than {st.max_upload_bytes} bytes.")
+        lock = is_lock_file(path)
+        if not path or not (lock or is_supported_manifest(path)):
+            raise HTTPException(415, f"Unsupported file '{path[:80]}'. Upload package.json, requirements*.txt or "
+                                     "pyproject.toml, with their lock file if you have one.")
+        limit = max(st.max_upload_bytes, MAX_LOCK_BYTES) if lock else st.max_upload_bytes
+        data = await up.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(413, f"'{path[:80]}' is larger than {limit} bytes.")
         try:
             content = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise HTTPException(400, f"'{path[:80]}' is not valid UTF-8 text.")
-        files.append({"path": path, "content": content})
+        if lock:
+            try:  # only names and versions are kept
+                locks.append(parse_lock(path, content).to_dict())
+            except ManifestError as exc:
+                raise HTTPException(400, f"{path[:80]}: {exc}"[:300])
+        else:
+            files.append({"path": path, "content": content})
+    if not files:
+        raise HTTPException(400, "A lock file lists every installed package but not which ones you chose. "
+                                 "Upload it together with package.json or pyproject.toml.")
     errors = []
     for f in files:
         try:
@@ -79,7 +93,7 @@ async def _read_upload(request: Request) -> Dict[str, Any]:
         raise HTTPException(400, "No supported manifest could be read: " + "; ".join(errors)[:300])
     name = form.get("name")
     name = name.strip() if isinstance(name, str) else ""
-    return {"files": files, "name": name or files[0]["path"]}
+    return {"files": files, "locks": locks, "name": name or files[0]["path"]}
 
 
 @router.post("/projects/scan", status_code=202, dependencies=[Depends(rate_limit)])
@@ -94,7 +108,7 @@ async def scan_project(request: Request) -> Dict[str, Any]:
                               created_at=now)
             s.add(project)
             s.flush()
-            scan = Scan(project_id=project.id, status="queued", created_at=now, input={"files": up["files"]})
+            scan = Scan(project_id=project.id, status="queued", created_at=now, input={"files": up["files"], "locks": up["locks"]})
             s.add(scan)
             s.flush()
             out = _accepted(scan)
@@ -175,20 +189,23 @@ def compute_health(session, project: Project) -> Dict[str, Any]:
     summ = summarize(rows)
     packages = [(d, p) for d, p in rows if p is not None]
     direct = [d for d, _ in rows if d.direct]
-    confs = [p.confidence for d, p in packages if d.direct and p.confidence is not None]
+    confs = [c for c in (dep_health(d, p)[2] for d, p in packages if d.direct) if c is not None]
     pkg_rows = [dependency_row(d, p) for d, p in rows]
     n = len(packages)
 
     registry = sum(1 for _, p in packages if p.signals and not p.fetch_error and p.health)
     repository = sum(1 for _, p in packages if (p.signals or {}).get("repo_status") is not None)
-    vchecked = sum(1 for _, p in packages if (p.signals or {}).get("vulns_checked"))
+    vchecked = sum(1 for d, p in packages
+                   if (d.vulns is not None if d.dvi is not None else (p.signals or {}).get("vulns_checked")))
     direct_scored = [r for r in pkg_rows if r["direct"] and r["dvi"] is not None]
     top = sorted(direct_scored, key=lambda r: (r["dvi"], r["name"]))[:5]
     history = []
     for sc in session.scalars(select(Scan).where(Scan.project_id == project.id, Scan.status.in_(DONE_STATUSES))
                               .order_by(Scan.id.desc()).limit(30)):
         history.append({"scan_id": sc.id, "finished_at": iso(sc.finished_at),
-                        "overall_dvi": (sc.summary or {}).get("overall_dvi")})
+                        "overall_dvi": (sc.summary or {}).get("overall_dvi"),
+                        # Scans made before this was recorded all used the first model.
+                        "model_version": (sc.summary or {}).get("model_version") or "dvi-1.0"})
     history.reverse()
     return {
         "project_id": project.id, "scan_id": scan.id, "overall_dvi": summ["overall_dvi"],
@@ -270,8 +287,9 @@ async def project_graph(project_id: int, request: Request, max_nodes: Optional[i
         for d, p in deps_with_packages(s, scan.id):
             if d.package_id is None:
                 continue
+            dvi, node_class, _, _ = dep_health(d, p)
             info[d.package_id] = {"id": str(d.package_id), "package_id": d.package_id, "label": d.name, "ecosystem": d.ecosystem,
-                                  "classification": p.classification if p else None, "dvi": p.dvi if p else None,
+                                  "classification": node_class, "dvi": dvi, "resolved_version": d.resolved_version,
                                   "direct": bool(d.direct), "depth": d.depth, "blast_radius": d.blast_radius}
         edges = [(str(e.parent_package_id) if e.parent_package_id is not None else ROOT, str(e.child_package_id))
                  for e in s.scalars(select(DependencyEdge).where(DependencyEdge.scan_id == scan.id))

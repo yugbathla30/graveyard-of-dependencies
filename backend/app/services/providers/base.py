@@ -20,6 +20,10 @@ class RateLimited(ProviderError):
         self.reset_at = reset_at
 
 
+class BadCredentials(ProviderError):
+    """The provider rejected our token (HTTP 401). Trying again cannot help."""
+
+
 class ResponseTooLarge(ProviderError):
     pass
 

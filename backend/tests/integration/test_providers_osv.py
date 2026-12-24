@@ -28,7 +28,7 @@ async def osv():
 
 
 def vuln_doc(vid, pkg="example-lib", eco="npm", sev="HIGH", fixed="1.2.3"):
-    return {"id": vid, "summary": f"summary {vid}", "aliases": ["CVE-1"], "database_specific": {"severity": sev},
+    return {"id": vid, "summary": f"summary {vid}", "aliases": [f"CVE-for-{vid}"], "database_specific": {"severity": sev},
             "affected": [{"package": {"ecosystem": eco, "name": pkg},
                           "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": fixed}]}]}]}
 

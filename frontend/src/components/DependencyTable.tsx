@@ -1,6 +1,6 @@
 import type { DependencyRow } from '../api/types';
 import { classMeta, fmtPercent, fmtVersion, relativeTime } from '../lib/format';
-import { Link, navigate, setQuery, useLocation } from '../lib/router';
+import { Link, navigate, packagePath, setQuery, useLocation } from '../lib/router';
 import { Chip, ClassChip, Empty, Pager, ScoreBar } from './ui';
 import { Icon } from './ui';
 
@@ -24,7 +24,7 @@ const REASONS: Record<string, string> = {
 
 const COLS: { label: string; sort?: SortKey; num?: boolean }[] = [
   { label: 'Package', sort: 'name' },
-  { label: 'Installed' },
+  { label: 'Version' },
   { label: 'Latest' },
   { label: 'DVI', sort: 'dvi', num: true },
   { label: 'Status' },
@@ -96,9 +96,16 @@ export function DependencyTable({ rows, total, page, pageSize, hasFilters }: { r
   );
 }
 
+/** Without a lock file the version is an assumption, so say where it came from. */
+function versionHint(r: DependencyRow): string | undefined {
+  if (r.locked) return `From the lock file${r.constraint ? `. Constraint ${r.constraint}` : ''}`;
+  if (r.locked === false) return `Newest version ${r.constraint ? `that ${r.constraint} allows` : 'published'} (no lock file)`;
+  return r.constraint ? `Constraint ${r.constraint}` : undefined;
+}
+
 function Row({ r }: { r: DependencyRow }) {
   const skipped = !!r.skipped_reason;
-  const href = r.package_id ? `/packages/${r.package_id}` : null;
+  const href = r.package_id ? packagePath(r.package_id, r.resolved_version) : null;
   const go = (e: MouseEvent) => {
     if (!href || (e.target as HTMLElement).closest('a,button')) return;
     navigate(href);
@@ -127,7 +134,7 @@ function Row({ r }: { r: DependencyRow }) {
         <td colSpan={8}>{`Skipped: ${REASONS[r.skipped_reason!] ?? r.skipped_reason}`}</td>
       ) : (
         <>
-          <td class="mono" title={r.constraint ? `Constraint ${r.constraint}` : undefined}>
+          <td class="mono" title={versionHint(r)}>
             <div class="cell-stack">
               <span>{fmtVersion(r.resolved_version)}</span>
               {r.outdated === true && <span class="outdated">outdated</span>}

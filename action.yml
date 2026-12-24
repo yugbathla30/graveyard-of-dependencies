@@ -14,6 +14,12 @@ inputs:
     description: Fail when any direct dependency has a DVI below this value (0 to 100).
     required: false
     default: "40"
+  ignore:
+    description: >-
+      Packages that never fail the check, separated by commas, spaces or new lines. Use npm:name or pypi:name to
+      limit an entry to one ecosystem. They are still listed in the results.
+    required: false
+    default: ""
   github-token:
     description: >-
       Token for GitHub lookups. The default workflow token is enough, because only public repositories are read.
@@ -41,10 +47,11 @@ runs:
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_FAIL_UNDER: ${{ inputs.fail-under }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
         target="$(python -c 'import os; print(os.path.realpath(os.path.join(os.environ["GITHUB_WORKSPACE"], os.environ["INPUT_PATH"])))')"
         cd "$ACTION_PATH/backend"
-        python -m app.cli scan "$target" --fail-under "$INPUT_FAIL_UNDER"
+        python -m app.cli scan "$target" --fail-under "$INPUT_FAIL_UNDER" --ignore="$INPUT_IGNORE" --summary "$GITHUB_STEP_SUMMARY"

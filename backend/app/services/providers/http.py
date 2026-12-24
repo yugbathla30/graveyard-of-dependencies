@@ -5,11 +5,12 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterator, Optional
 
 import httpx
 
-from .base import NotFound, ProviderError, RateLimited, ResponseTooLarge
+from .base import BadCredentials, NotFound, ProviderError, RateLimited, ResponseTooLarge
+from .bigjson import unpack
 
 REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 MAX_REDIRECTS = 3
@@ -22,6 +23,8 @@ RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_ATTEMPTS = 3
 BACKOFF_BASE = 0.5
 MAX_BACKOFF = 30.0
+MAX_PAUSE = 60.0  # what GitHub usually asks for after a burst of requests
+_QUICK = 100_000  # compressed bytes that are decoded fast enough not to hold up other requests
 _RETRY_EXC = (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError)
 
 
@@ -80,9 +83,20 @@ class HttpClient:
 
     # ------------------------------------------------------------------ public API
     async def get_json(self, url: str, *, headers: Optional[Dict[str, str]] = None,
-                       params: Optional[Dict[str, Any]] = None, max_bytes: int = 30_000_000) -> Any:
-        body, _ = await self._request("GET", url, headers=headers, params=params, max_bytes=max_bytes)
-        return self._decode(body)
+                       params: Optional[Dict[str, Any]] = None, max_bytes: int = 30_000_000,
+                       slim: Optional[Callable[[Iterator[bytes]], Any]] = None) -> Any:
+        """``slim`` decodes a record that may be very big piece by piece (see ``bigjson``)."""
+        if slim is None:
+            body, _ = await self._request("GET", url, headers=headers, params=params, max_bytes=max_bytes)
+            return self._decode(body)
+        body, hdrs = await self._request("GET", url, headers={**(headers or {}), "Accept-Encoding": "gzip"}, params=params,
+                                         max_bytes=max_bytes, packed=True)
+        pieces = unpack(body, hdrs.get("content-encoding"), max_bytes)
+        try:
+            # The largest records take a second or two.
+            return slim(pieces) if len(body) <= _QUICK else await asyncio.to_thread(slim, pieces)
+        except ValueError:
+            raise ProviderError("upstream returned invalid JSON") from None
 
     async def post_json(self, url: str, json: Any, *, headers: Optional[Dict[str, str]] = None,  # noqa: A002
                         max_bytes: int = 30_000_000) -> Any:
@@ -96,7 +110,7 @@ class HttpClient:
 
     # ------------------------------------------------------------------ internals
     @staticmethod
-    def _decode(body: bytes) -> Any:
+    def _decode(body: "bytes | bytearray") -> Any:
         try:
             return json.loads(body)
         except ValueError:
@@ -114,7 +128,8 @@ class HttpClient:
         return u
 
     async def _request(self, method: str, url: str, *, headers=None, params=None, json_body=None,
-                       max_bytes: int) -> "tuple[bytes, httpx.Headers]":
+                       max_bytes: int, packed: bool = False) -> "tuple[bytearray, httpx.Headers]":
+        """``packed`` returns the body as it was sent, still compressed."""
         u = self._check_url(url)
         last_err: Optional[ProviderError] = None
         redirects = 0
@@ -123,7 +138,7 @@ class HttpClient:
             attempt += 1
             delay = BACKOFF_BASE * (2 ** attempt)
             try:
-                status, hdrs, body = await self._once(method, u, headers, params, json_body, max_bytes)
+                status, hdrs, body = await self._once(method, u, headers, params, json_body, max_bytes, packed)
             except _RETRY_EXC as exc:
                 last_err = ProviderError(f"{u.host}: request failed ({type(exc).__name__})")
             else:
@@ -150,21 +165,27 @@ class HttpClient:
                     raise RateLimited(f"{u.host}: rate limit exhausted", _reset_at(hdrs))
                 if status == 404:
                     raise NotFound(f"{u.host}: not found")
-                if status not in RETRY_STATUSES:
-                    raise ProviderError(f"{u.host}: HTTP {status}")
+                if status == 401:
+                    raise BadCredentials(f"{u.host}: HTTP 401")
                 ra = _retry_after_seconds(hdrs.get("retry-after"))
+                # A 403 with Retry-After is GitHub's request for a pause after a burst of requests, not a refusal.
+                pause = status == 403 and ra is not None
+                if status not in RETRY_STATUSES and not pause:
+                    raise ProviderError(f"{u.host}: HTTP {status}")
                 if ra is not None:
-                    delay = ra
-                if status == 429:
-                    last_err = RateLimited(f"{u.host}: HTTP 429", _reset_at(hdrs))
+                    delay = min(ra, MAX_PAUSE if pause else MAX_BACKOFF)
+                if status in (403, 429):
+                    last_err = RateLimited(f"{u.host}: HTTP {status}", _reset_at(hdrs))
+                    if pause and ra > MAX_PAUSE:
+                        raise last_err
                 else:
                     last_err = ProviderError(f"{u.host}: HTTP {status}")
             if attempt < MAX_ATTEMPTS - 1:
-                await self._sleep(min(delay, MAX_BACKOFF))
+                await self._sleep(delay)
         assert last_err is not None
         raise last_err
 
-    async def _once(self, method, u: httpx.URL, headers, params, json_body, max_bytes):
+    async def _once(self, method, u: httpx.URL, headers, params, json_body, max_bytes, packed):
         kwargs: Dict[str, Any] = {"headers": headers, "params": params}
         if json_body is not None:
             kwargs["json"] = json_body
@@ -176,11 +197,10 @@ class HttpClient:
             declared = resp.headers.get("content-length")
             if declared and declared.isdigit() and int(declared) > max_bytes:
                 raise ResponseTooLarge(f"{u.host}: response larger than {max_bytes} bytes")
-            chunks = []
-            total = 0
-            async for chunk in resp.aiter_bytes():  # decoded bytes, so decompression bombs are capped too
-                total += len(chunk)
-                if total > max_bytes:
+            body = bytearray()
+            # Counting unpacked bytes stops decompression bombs. For a packed body, ``unpack`` does that.
+            async for chunk in resp.aiter_raw() if packed else resp.aiter_bytes():
+                if len(body) + len(chunk) > max_bytes:
                     raise ResponseTooLarge(f"{u.host}: response larger than {max_bytes} bytes")
-                chunks.append(chunk)
-            return resp.status_code, resp.headers, b"".join(chunks)
+                body += chunk
+            return resp.status_code, resp.headers, body

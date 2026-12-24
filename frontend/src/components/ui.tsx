@@ -316,3 +316,14 @@ export function PageHead({ title, children, actions, crumb }: { title: Component
     </header>
   );
 }
+
+/** Under a DVI chart: scores from different model versions are not comparable. Renders nothing for a single version. */
+export function ModelChangeNote({ versions, subject }: { versions: (string | undefined)[]; subject: string }) {
+  const models = [...new Set(versions.filter(Boolean))];
+  if (models.length < 2) return null;
+  return (
+    <p class="small muted" style={{ marginTop: 12 }}>
+      {`The scoring model changed during this period (${models.join(', ')}), so a jump may come from the formula and not from ${subject}.`}
+    </p>
+  );
+}

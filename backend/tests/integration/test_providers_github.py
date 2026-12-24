@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,9 +64,9 @@ def _gql_responder(nodes_by_alias=None, errors=None):
 
 
 @respx.mock
-async def test_graphql_batches_ten_repos_per_query(gh):
+async def test_graphql_batches_three_repos_per_query(gh):
     route = respx.post(GQL).mock(side_effect=_gql_responder())
-    repos = [("o", f"r{i}") for i in range(23)]
+    repos = [("o", f"r{i}") for i in range(8)]
     out = await gh.fetch_repos(repos, NOW)
     assert route.call_count == 3
     assert set(out) == set(repos)
@@ -75,7 +76,7 @@ async def test_graphql_batches_ten_repos_per_query(gh):
         aliases = [a for a in (f"r{i}:" for i in range(12)) if a in q]
         sizes.append(len(aliases))
         assert call.request.headers["authorization"] == "Bearer ghp_secret_token_value"
-    assert sizes == [10, 10, 3]
+    assert sizes == [3, 3, 2]
     assert out[("o", "r0")]["stars"] == 4821 and out[("o", "r0")]["repo_status"] == "active"
 
 
@@ -98,12 +99,17 @@ async def test_graphql_partial_not_found(gh):
 
 
 @respx.mock
-async def test_graphql_other_alias_error_leaves_repo_out(gh):
-    errors = [{"type": "INTERNAL", "path": ["r1"], "message": "boom"}]
-    respx.post(GQL).mock(return_value=httpx.Response(200, json={"data": {"r0": fx("github_graphql_repo.json"), "r1": None},
-                                                                "errors": errors}))
+async def test_graphql_repo_that_cannot_be_read_is_an_error_not_a_missing_repo(gh):
+    def respond(request):
+        q = json.loads(request.content)["query"]
+        data = {a: None if name == "flaky" else fx("github_graphql_repo.json")
+                for a, name in re.findall(r'(r\d): repository\(owner: "o", name: "(\w+)"\)', q)}
+        errors = [{"type": "INTERNAL", "path": [a], "message": "boom"} for a, node in data.items() if node is None]
+        return httpx.Response(200, json={"data": data, "errors": errors})
+    respx.post(GQL).mock(side_effect=respond)
+    respx.get("https://api.github.com/repos/o/flaky").respond(502)
     out = await gh.fetch_repos([("o", "ok"), ("o", "flaky")], NOW)
-    assert ("o", "flaky") not in out and ("o", "ok") in out
+    assert isinstance(out[("o", "flaky")], ProviderError) and out[("o", "ok")]["stars"] == 4821
 
 
 @respx.mock
@@ -124,6 +130,7 @@ async def test_graphql_http_rate_limit(gh):
 @respx.mock
 async def test_graphql_total_failure_without_data(gh):
     respx.post(GQL).respond(200, json={"errors": [{"message": "Something went wrong"}]})
+    respx.get("https://api.github.com/repos/o/r").respond(502)
     with pytest.raises(ProviderError):
         await gh.fetch_repos([("o", "r")], NOW)
 
@@ -131,9 +138,10 @@ async def test_graphql_total_failure_without_data(gh):
 @respx.mock
 async def test_graphql_server_error_retried_then_raised(gh):
     route = respx.post(GQL).respond(502)
+    rest = respx.get("https://api.github.com/repos/o/r").respond(502)
     with pytest.raises(ProviderError):
         await gh.fetch_repos([("o", "r")], NOW)
-    assert route.call_count == 3
+    assert route.call_count == 6 and rest.call_count == 3  # the batch, its commits alone, then REST
 
 
 @respx.mock

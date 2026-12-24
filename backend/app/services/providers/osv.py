@@ -53,7 +53,7 @@ class OsvProvider:
         return None
 
     async def query(self, items: List[Key]) -> Dict[Key, List[Vulnerability]]:
-        from app.services.extract import osv_extract
+        from app.services.extract import merge_duplicate_vulns, osv_extract
 
         todo = [(e, n, v) for (e, n, v) in items if v]
         todo = list(dict.fromkeys(todo))  # dedupe, keep order
@@ -75,11 +75,12 @@ class OsvProvider:
         unique_ids = list(dict.fromkeys(i for ids in hits.values() for i in ids))
         docs = dict(zip(unique_ids, await asyncio.gather(*(self._detail(i) for i in unique_ids))))
         for key, ids in hits.items():
-            eco, name, _ = key
+            eco, name, version = key
             for vid in ids:
                 doc = docs.get(vid)
                 if doc is None:  # detail unavailable: keep the finding, severity unknown
                     result[key].append(Vulnerability(id=vid, url=f"https://osv.dev/vulnerability/{vid}"))
-                else:
-                    result[key].append(osv_extract(doc, ECOSYSTEM_NAMES.get(eco, eco), name))
+                elif not doc.get("withdrawn"):
+                    result[key].append(osv_extract(doc, ECOSYSTEM_NAMES.get(eco, eco), name, version))
+            result[key] = merge_duplicate_vulns(result[key])
         return result

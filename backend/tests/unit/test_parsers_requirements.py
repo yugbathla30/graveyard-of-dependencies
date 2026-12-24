@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.parsers import parse_requirements_txt
+from app.services.parsers import included_requirements, parse_requirements_txt
 
 
 def parse(text, **kw):
@@ -114,6 +114,31 @@ def test_nested_files_warn(line, target):
     res = parse(f"{line}\nrequests\n")
     assert names(res) == ["requests"]
     assert res.warnings == [f"nested requirement file not followed: {target}"]
+
+
+def including(files, **more):
+    def include(target):
+        return parse_requirements_txt(files[target], target, include) if target in files else None
+    return include
+
+
+def test_nested_files_are_followed_when_they_are_there():
+    files = {"base.txt": "flask>=2\n-r deeper.txt\n???\n", "deeper.txt": "click==8.1\nflask==1\n"}
+    res = parse_requirements_txt("-r base.txt\nrequests\nflask\n-r nowhere.txt\n", "requirements.txt", including(files))
+    assert [(d.name, d.constraint, d.source_file) for d in res.dependencies] == [
+        ("flask", ">=2", "requirements.txt"), ("click", "==8.1", "requirements.txt"), ("requests", "", "requirements.txt")]
+    assert "nested requirement file not followed: nowhere.txt" in res.warnings and any(w.startswith("base.txt: line 3") for w in res.warnings)
+
+
+def test_constraints_limit_versions_but_name_no_dependencies():
+    files = {"constraints.txt": "flask==2.3.1\nurllib3<2\nidna\n"}
+    res = parse_requirements_txt("-c constraints.txt\nflask>=2\nrequests\n", "requirements.txt", including(files))
+    assert [(d.name, d.constraint) for d in res.dependencies] == [("flask", ">=2,==2.3.1"), ("requests", "")] and not res.warnings
+
+
+def test_included_requirements_lists_what_a_file_refers_to():
+    text = "-r base.txt # shared\n--constraint=c.txt\n-e .\n--index-url https://x\nflask\n#-r off.txt\n-r\n"
+    assert included_requirements(text) == ["base.txt", "c.txt"]
 
 
 def test_editable_with_egg():

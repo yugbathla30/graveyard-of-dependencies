@@ -2,10 +2,10 @@ import { getAlternatives, getPackage, getPackageHistory } from '../api/endpoints
 import type { Finding, PackageDetail, Severity, SourceRef } from '../api/types';
 import { LineChart, ReleaseTimeline } from '../components/charts';
 import { ScoreBreakdown } from '../components/ScoreBreakdown';
-import { Chip, ClassChip, Empty, ErrorState, Loading, Ring } from '../components/ui';
+import { Chip, ClassChip, Empty, ErrorState, Loading, ModelChangeNote, Ring } from '../components/ui';
 import { useApi, useTitle } from '../lib/hooks';
 import { classMeta, confidenceLabel, fmtCompact, fmtDate, fmtNum, fmtVersion, relativeTime } from '../lib/format';
-import { Link } from '../lib/router';
+import { Link, packagePath, useLocation } from '../lib/router';
 
 const SOURCE_NAME: Record<string, string> = { npm: 'npm registry', pypi: 'PyPI', github: 'GitHub', osv: 'OSV' };
 const SEV_TONE: Record<Severity, 'bad' | 'hot' | 'warn' | 'plain'> = { critical: 'bad', high: 'hot', moderate: 'warn', low: 'plain', unknown: 'plain' };
@@ -18,7 +18,8 @@ const LEVEL_TEXT: Record<string, string> = {
 };
 
 export function PackagePage({ id }: { id: string }) {
-  const pkg = useApi((s) => getPackage(id, s), [id]);
+  const { version } = useLocation().query;
+  const pkg = useApi((s) => getPackage(id, version, s), [id, version]);
   const hist = useApi((s) => getPackageHistory(id, s), [id]);
   useTitle(pkg.data?.name ?? 'Package');
   if (pkg.error) return <div class="page"><ErrorState error={pkg.error} onRetry={pkg.reload} /></div>;
@@ -26,6 +27,7 @@ export function PackagePage({ id }: { id: string }) {
   const p = pkg.data;
   const h = p.health;
   const det = h?.deterioration;
+  const older = !!p.assessed_version && p.assessed_version !== p.latest_version;
   const dates = p.signals.release_dates ?? [];
   const points = (hist.data?.items ?? []).map((x) => ({ t: Date.parse(x.observed_at), y: x.dvi, label: `${fmtDate(x.observed_at)}: DVI ${x.dvi}, ${classMeta(x.classification).label}` }));
 
@@ -54,6 +56,13 @@ export function PackagePage({ id }: { id: string }) {
           </div>
         </div>
       </section>
+
+      {older && (
+        <div class="notice" role="note">
+          This is the health of <span class="mono">{fmtVersion(p.assessed_version)}</span>, the version your project uses.{' '}
+          <Link class="link" href={packagePath(p.id)}>See the latest version, {fmtVersion(p.latest_version)}</Link>
+        </div>
+      )}
 
       {!h ? (
         <div class="card"><Empty title="No health score yet">This package has been seen but not scored. Run a check from the Check a package page to score it.</Empty></div>
@@ -89,7 +98,7 @@ export function PackagePage({ id }: { id: string }) {
       <section class="card card--flush" aria-labelledby="vul-h">
         <div class="card__head">
           <h2 id="vul-h">Vulnerabilities</h2>
-          <span class="small muted">{p.signals.vulns_checked === false ? 'Not checked' : `${p.vulnerabilities.length} known for the version evaluated`}</span>
+          <span class="small muted">{p.signals.vulns_checked === false ? 'Not checked' : `${p.vulnerabilities.length} known for ${p.assessed_version ? fmtVersion(p.assessed_version) : 'the version evaluated'}`}</span>
         </div>
         {p.vulnerabilities.length === 0 ? (
           <div class="empty" style={{ paddingTop: 8 }}>
@@ -123,8 +132,12 @@ export function PackagePage({ id }: { id: string }) {
           {dates.length ? <ReleaseTimeline dates={dates} /> : <p class="muted">No release dates were observed.</p>}
         </section>
         <section class="card" aria-labelledby="dh-h">
-          <div class="card__head"><h2 id="dh-h">DVI history</h2></div>
+          <div class="card__head">
+            <h2 id="dh-h">DVI history</h2>
+            {points.length > 0 && <span class="small muted">Latest version</span>}
+          </div>
           {points.length >= 2 ? <LineChart ariaLabel={`DVI history, ${points.length} observations`} points={points} height={150} /> : <p class="muted">{points.length === 1 ? 'One observation so far. History builds with each scan.' : 'No history yet.'}</p>}
+          <ModelChangeNote versions={(hist.data?.items ?? []).map((x) => x.model_version)} subject="the package" />
         </section>
       </div>
 
@@ -139,7 +152,7 @@ export function PackagePage({ id }: { id: string }) {
           <p class="muted">None of your projects use this package.</p>
         ) : (
           <ul class="chips">
-            {p.used_by.map((u) => <li key={u.project_id}><Link class="chip chip--plain" href={`/projects/${u.project_id}`}>{u.name}</Link></li>)}
+            {p.used_by.map((u) => <li key={u.project_id}><Link class="chip chip--plain" href={`/projects/${u.project_id}`}>{u.resolved_version ? `${u.name} (${fmtVersion(u.resolved_version)}${u.dvi != null ? `, DVI ${u.dvi}` : ''})` : u.name}</Link></li>)}
           </ul>
         )}
       </section>
@@ -176,9 +189,16 @@ function Facts({ p }: { p: PackageDetail }) {
     { label: 'Latest version', value: p.latest_version ? fmtVersion(p.latest_version) : null, from: reg },
     { label: 'Last release', value: last ? `${fmtDate(last)} (${relativeTime(last)})` : null, from: reg },
     { label: 'Last commit', value: s.last_commit ? `${fmtDate(s.last_commit)} (${relativeTime(s.last_commit)})` : null, from: repo },
+    ...(s.last_human_commit && s.last_commit && fmtDate(s.last_human_commit) !== fmtDate(s.last_commit)
+      ? [{ label: 'Last commit by a person', value: `${fmtDate(s.last_human_commit)} (${relativeTime(s.last_human_commit)})`, from: repo }]
+      : []),
     { label: 'Contributors', value: s.contributors_count != null ? fmtNum(s.contributors_count) : null, from: repo },
-    { label: 'Open issues', value: s.open_issues != null ? fmtNum(s.open_issues) : null, from: repo },
-    { label: 'Open pull requests', value: s.open_prs != null ? fmtNum(s.open_prs) : null, from: repo },
+    ...(s.open_issues == null && s.open_items != null
+      ? [{ label: 'Open issues and pull requests', value: fmtNum(s.open_items), from: repo }]
+      : [
+          { label: 'Open issues', value: s.open_issues != null ? fmtNum(s.open_issues) : null, from: repo },
+          { label: 'Open pull requests', value: s.open_prs != null ? fmtNum(s.open_prs) : null, from: repo },
+        ]),
     { label: 'Stars', value: s.stars != null ? fmtCompact(s.stars) : null, from: repo },
     { label: 'License', value: p.license ?? s.license ?? null, from: reg },
   ];

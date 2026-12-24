@@ -1,4 +1,5 @@
 export const MAX_FILE_BYTES = 1_000_000;
+export const MAX_LOCK_BYTES = 5_000_000;
 export const MAX_FILES = 10;
 
 export type RepoCheck = { ok: true; value: string } | { ok: false; error: string };
@@ -45,6 +46,12 @@ export function isManifestName(name: string): boolean {
   return base === 'package.json' || base === 'pyproject.toml' || /^requirements.*\.txt$/i.test(base);
 }
 
+const LOCK_FILES = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'poetry.lock', 'uv.lock', 'pdm.lock'];
+
+export function isLockName(name: string): boolean {
+  return LOCK_FILES.includes(name.split('/').pop() ?? name);
+}
+
 export interface FileCheck {
   accepted: File[];
   errors: string[];
@@ -57,12 +64,14 @@ export function validateFiles(existing: File[], incoming: File[]): FileCheck {
   const have = new Set(existing.map((f) => `${f.name}:${f.size}`));
   let count = existing.length;
   for (const f of incoming) {
-    if (!isManifestName(f.name)) {
-      errors.push(`${f.name}: not a supported manifest. Use package.json, pyproject.toml or requirements*.txt.`);
+    const lock = isLockName(f.name);
+    if (!lock && !isManifestName(f.name)) {
+      errors.push(`${f.name}: not a supported file. Use package.json, pyproject.toml or requirements*.txt, with their lock file if you have one.`);
       continue;
     }
-    if (f.size > MAX_FILE_BYTES) {
-      errors.push(`${f.name}: larger than 1 MB.`);
+    const limit = lock ? MAX_LOCK_BYTES : MAX_FILE_BYTES;
+    if (f.size > limit) {
+      errors.push(`${f.name}: larger than ${limit / 1_000_000} MB.`);
       continue;
     }
     if (have.has(`${f.name}:${f.size}`)) continue;

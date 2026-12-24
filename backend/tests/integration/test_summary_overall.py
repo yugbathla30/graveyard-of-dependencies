@@ -4,7 +4,8 @@ from app.api.v1.common import summarize
 
 
 def row(direct, dvi, cls, conf, signals=None):
-    return (NS(direct=direct), NS(dvi=dvi, classification=cls, confidence=conf, signals=signals or {}))
+    return (NS(direct=direct, dvi=None), NS(dvi=dvi, classification=cls, confidence=conf, deterioration_level="none",
+                                                 signals=signals or {}))
 
 
 def test_empty_is_none():
@@ -18,7 +19,7 @@ def test_insufficient_data_still_counts_with_low_weight():
 
 
 def test_transitive_and_unscored_excluded():
-    rows = [row(True, 70, "stable", 100), row(False, 0, "dormant", 100), (NS(direct=True), None)]
+    rows = [row(True, 70, "stable", 100), row(False, 0, "dormant", 100), (NS(direct=True, dvi=None), None)]
     s = summarize(rows)
     assert s["overall_dvi"] == 70
     assert s["total"] == 3

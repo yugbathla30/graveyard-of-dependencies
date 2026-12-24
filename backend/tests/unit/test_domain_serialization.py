@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 
 from app.domain import (
+    MODEL_VERSION,
     HealthResult,
     SourceRef,
     Vulnerability,
@@ -97,7 +98,7 @@ def test_health_to_dict_is_json_serialisable_and_complete():
     text = json.dumps(d)
     back = json.loads(text)
     assert set(back) == {"dvi", "classification", "confidence", "confidence_label", "components", "caps", "deterioration", "model_version"}
-    assert back["model_version"] == "dvi-1.0"
+    assert back["model_version"] == MODEL_VERSION
     assert back["components"][0].keys() == {"key", "weight", "score", "explanation", "evidence"}
     assert back["deterioration"].keys() == {"level", "findings", "abandonment_evidence"}
     assert isinstance(res, HealthResult)

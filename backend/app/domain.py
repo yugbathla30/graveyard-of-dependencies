@@ -6,7 +6,7 @@ All datetimes are timezone-aware UTC.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -16,7 +16,7 @@ SEVERITIES = ("critical", "high", "moderate", "low", "unknown")
 CLASSIFICATIONS = ("healthy", "stable", "at_risk", "critical", "dormant", "insufficient_data")
 DETERIORATION_LEVELS = ("none", "low", "moderate", "high", "unknown")
 REPO_STATUSES = ("active", "archived", "disabled", "not_found")
-MODEL_VERSION = "dvi-1.0"
+MODEL_VERSION = "dvi-1.1"
 
 
 class ManifestError(ValueError):
@@ -44,6 +44,8 @@ class ParsedDependency:
 class ParseResult:
     dependencies: List[ParsedDependency] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    project: Optional[str] = None  # normalized name of the package this manifest describes
+    project_version: Optional[str] = None
 
 
 # ---------------------------------------------------------------- signals
@@ -79,6 +81,7 @@ class PackageSignals:
     keywords: List[str] = field(default_factory=list)
     license: Optional[str] = None
     repo_url: Optional[str] = None                  # canonical https://github.com/o/r or None
+    repo_name: Optional[str] = None                 # owner/name on GitHub today (repositories get renamed)
     repo_status: Optional[str] = None               # REPO_STATUSES or None (unknown)
     stars: Optional[int] = None
     last_commit: Optional[datetime] = None
@@ -86,12 +89,19 @@ class PackageSignals:
     commits_prev_365d: Optional[int] = None         # 365..730 days ago
     commit_authors_recent: Optional[Dict[str, int]] = None  # author -> commits in last 365d
     commit_authors_prior: Optional[Dict[str, int]] = None   # author -> commits 365..730d ago
+    # The author maps hold people only. Automated commits are counted here, within the same sample.
+    bot_commits_recent: Optional[int] = None
+    bot_commits_prior: Optional[int] = None
+    last_human_commit: Optional[datetime] = None    # None = not known (last_commit may be a bot's)
+    recent_authors_sampled: bool = False            # commit_authors_recent covers only the newest commits
     contributors_count: Optional[int] = None
     open_issues: Optional[int] = None
     open_prs: Optional[int] = None
+    open_items: Optional[int] = None                # issues and pull requests together, when not known separately
     closed_issues_last_365d: Optional[int] = None
     merged_prs_last_365d: Optional[int] = None
     median_issue_response_days: Optional[float] = None
+    estimated: List[str] = field(default_factory=list)  # count fields above that are estimates, not exact
     vulnerabilities: List[Vulnerability] = field(default_factory=list)  # affecting the resolved version
     vulns_checked: bool = False
     sources: Dict[str, SourceRef] = field(default_factory=dict)  # "registry" | "repository" | "vulnerabilities"
@@ -189,9 +199,12 @@ def _pdt(v: Optional[str]) -> Optional[datetime]:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
+_DATE_FIELDS = ("now", "first_release", "last_commit", "last_human_commit")
+
+
 def signals_to_dict(s: PackageSignals) -> Dict[str, Any]:
     d = asdict(s)
-    for k in ("now", "first_release", "last_commit"):
+    for k in _DATE_FIELDS:
         d[k] = _dt(getattr(s, k))
     d["release_dates"] = [_dt(x) for x in s.release_dates]
     d["sources"] = {k: {"source": v.source, "url": v.url, "fetched_at": _dt(v.fetched_at)} for k, v in s.sources.items()}
@@ -199,8 +212,9 @@ def signals_to_dict(s: PackageSignals) -> Dict[str, Any]:
 
 
 def signals_from_dict(d: Dict[str, Any]) -> PackageSignals:
-    d = dict(d)
-    for k in ("now", "first_release", "last_commit"):
+    known = {f.name for f in fields(PackageSignals)}
+    d = {k: v for k, v in d.items() if k in known}  # tolerate rows written by another version
+    for k in _DATE_FIELDS:
         d[k] = _pdt(d.get(k))
     d["release_dates"] = [_pdt(x) for x in d.get("release_dates") or []]
     d["vulnerabilities"] = [Vulnerability(**v) for v in d.get("vulnerabilities") or []]

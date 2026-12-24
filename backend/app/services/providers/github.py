@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import quote
 
-from .base import NotFound, ProviderError, RateLimited
+from .base import BadCredentials, NotFound, ProviderError, RateLimited
 from .http import HttpClient
 
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
-GRAPHQL_BATCH = 10
+# Repositories per query. GitHub cuts a query short when it takes too much effort: ten repositories were too
+# many. Three also cost the same single point of the hourly budget as one.
+GRAPHQL_BATCH = 3
 Repo = Tuple[str, str]
 
 
@@ -18,15 +20,24 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def build_repo_fragment(alias: str, owner: str, name: str, now: datetime) -> str:
-    from app.services.extract import github_repo_fields
+def build_repo_fragment(alias: str, owner: str, name: str, now: datetime, parts: Optional[Iterable[str]] = None) -> str:
+    from app.services.extract import GITHUB_PARTS, github_repo_fields
 
     return (f'{alias}: repository(owner: "{_quote_gql(owner)}", name: "{_quote_gql(name)}") {{\n'
-            f"{github_repo_fields(now)}\n}}")
+            f"{github_repo_fields(now, GITHUB_PARTS if parts is None else parts)}\n}}")
 
 
 def _quote_gql(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _fill_in(signals: Dict[str, Any], rest: Dict[str, Any]) -> Dict[str, Any]:
+    """REST signals, completed with what only GraphQL knows (issues and pull requests)."""
+    if rest["repo_status"] == "not_found":
+        return rest
+    out = {**signals, **{k: v for k, v in rest.items() if v is not None}}
+    out["estimated"] = rest["estimated"] + signals.get("estimated", [])
+    return out
 
 
 class GithubProvider:
@@ -50,60 +61,124 @@ class GithubProvider:
         return h
 
     # ------------------------------------------------------------------ repo signals
-    async def fetch_repos(self, repos: List[Repo], now: datetime) -> Dict[Repo, Dict[str, Any]]:
+    async def fetch_repos(self, repos: List[Repo], now: datetime) -> Dict[Repo, Any]:
+        """Signals per repository. One that could not be read maps to the exception instead, so a single broken
+        repository never discards the others. Signals that lack something GitHub would not answer name it under
+        ``missing``. A refusal (rate limit, rejected token) before any result is raised: stop asking."""
         repos = list(dict.fromkeys(repos))
-        out: Dict[Repo, Dict[str, Any]] = {}
-        if self.has_token:
-            for i in range(0, len(repos), GRAPHQL_BATCH):
-                out.update(await self._graphql_batch(repos[i:i + GRAPHQL_BATCH], now))
-        else:
-            # Token-less REST mode: isolate failures per repository so one renamed/broken repo
-            # never discards the others. Values may be exceptions; callers check per repo.
-            for idx, repo in enumerate(repos):
-                try:
-                    out[repo] = await self._rest_repo(repo, now)
-                except RateLimited as exc:
-                    if idx == 0:
-                        raise  # nothing fetched: let the caller stop asking GitHub for this scan
-                    for rest in repos[idx:]:
-                        out[rest] = exc  # type: ignore[assignment]
+        size, fetch = (GRAPHQL_BATCH, self._graphql_repos) if self.has_token else (1, self._rest_repos)
+        out: Dict[Repo, Any] = {}
+        for i in range(0, len(repos), size):
+            batch = repos[i:i + size]
+            try:
+                out.update(await fetch(batch, now))
+            except ProviderError as exc:
+                refused = isinstance(exc, (RateLimited, BadCredentials))
+                if not out and (refused or self.has_token):
+                    raise
+                out.update(dict.fromkeys(repos[i:] if refused else batch, exc))
+                if refused:
                     break
-                except ProviderError as exc:
-                    out[repo] = exc  # type: ignore[assignment]
         return out
 
-    async def _graphql_batch(self, repos: List[Repo], now: datetime) -> Dict[Repo, Dict[str, Any]]:
-        from app.services.extract import github_graphql_extract
+    async def _graphql_repos(self, repos: List[Repo], now: datetime) -> Dict[Repo, Any]:
+        """One batch. GitHub may leave parts out of its answer (see ``github_missing``). Those are asked for
+        again on their own, and commits are read through the REST API when that does not help either."""
+        from app.services.extract import GITHUB_PARTS, github_graphql_extract
+
+        answers: Dict[Repo, Tuple[Optional[dict], Set[str]]] = {}
+        down: Optional[ProviderError] = None  # set when the batch got no answer at all
+        try:
+            answers = await self._ask(repos, GITHUB_PARTS, now)
+        except ProviderError as exc:
+            if isinstance(exc, (RateLimited, BadCredentials)) or "HTTP 403" in str(exc):
+                raise  # it refuses us, so no other query will do better
+            down = exc
+        failures, refused = 0, None  # refused: rate limited halfway, so keep what there is and stop asking
+        out: Dict[Repo, Any] = {}
+        for repo in repos:
+            node, missing = answers.get(repo, ({}, set(GITHUB_PARTS)))
+            error = down
+            for part in sorted(missing):
+                if refused or (down is not None and failures > 1):
+                    break  # in the second case only GraphQL is out of order: the REST API still answers
+                try:
+                    more, still = (await self._ask([repo], [part], now))[repo]
+                except RateLimited as exc:
+                    refused = exc
+                    break
+                except ProviderError:
+                    if down is None:
+                        continue
+                    failures += 1
+                    if failures > 1 and not any(isinstance(v, dict) for v in out.values()):
+                        raise down  # two repositories in a row: an outage, not one that is too big for GitHub
+                    break
+                if more is None:
+                    node = None
+                    break
+                node = {**(node or {}), **more}
+                if not still:
+                    missing.discard(part)
+            if node is None:
+                out[repo] = {"repo_status": "not_found"}
+                continue
+            signals = github_graphql_extract(node, now, missing) if node else {}
+            if "commits" in missing and not refused:
+                try:
+                    signals = _fill_in(signals, await self._rest_repo(repo, now))
+                    missing.discard("commits")
+                except ProviderError as exc:
+                    error = exc
+                    refused = exc if isinstance(exc, RateLimited) else None
+            if not signals:
+                out[repo] = refused or error
+                continue
+            if missing and signals["repo_status"] != "not_found":
+                signals["missing"] = sorted(missing)
+            out[repo] = signals
+        if down is not None and not any(isinstance(v, dict) for v in out.values()):
+            raise down
+        return out
+
+    async def _ask(self, repos: List[Repo], parts: Iterable[str], now: datetime) -> Dict[Repo, Tuple[Optional[dict], Set[str]]]:
+        """One query -> repository -> (its node, the parts GitHub did not answer in full). The node is None when
+        GitHub says there is no such repository."""
+        from app.services.extract import github_missing, github_parts_at
 
         aliases = {f"r{i}": repo for i, repo in enumerate(repos)}
-        query = "query {\n" + "\n".join(build_repo_fragment(a, o, n, now) for a, (o, n) in aliases.items()) + "\n}"
+        query = "query {\n" + "\n".join(build_repo_fragment(a, o, n, now, parts) for a, (o, n) in aliases.items()) + "\n}"
         resp = await self._http.post_json(f"{self._api}/graphql", {"query": query}, headers=self._headers())
         if not isinstance(resp, dict):
             raise ProviderError("github returned an unexpected response")
-        data = resp.get("data") or {}
-        errors = resp.get("errors") or []
-        missing = set()
+        data, errors = resp.get("data"), [e for e in resp.get("errors") or [] if isinstance(e, dict)]
+        gone: Set[str] = set()
+        cut: Dict[str, Set[str]] = {a: set() for a in aliases}
         for err in errors:
-            path = err.get("path") or []
-            alias = path[0] if path else None
-            etype = (err.get("type") or "").upper()
-            if etype == "RATE_LIMITED":
+            path, etype = err.get("path") or [], str(err.get("type") or "").upper()
+            if etype == "RATE_LIMITED" or "secondary rate limit" in str(err.get("message") or "").lower():
                 raise RateLimited("github graphql rate limit exhausted")
-            if alias in aliases and etype == "NOT_FOUND":
-                missing.add(alias)
-            elif alias is None and not data:
-                raise ProviderError("github graphql error")
-        out: Dict[Repo, Dict[str, Any]] = {}
+            alias = path[0] if path and path[0] in aliases else None
+            if alias and etype == "NOT_FOUND" and len(path) == 1:
+                gone.add(alias)
+                continue
+            for a in [alias] if alias else aliases:  # an error that names no repository puts all of them in doubt
+                cut[a] |= github_parts_at(path[1:] if alias else [])
+        if not isinstance(data, dict):
+            raise ProviderError("github graphql error")
+        out: Dict[Repo, Tuple[Optional[dict], Set[str]]] = {}
         for alias, repo in aliases.items():
             node = data.get(alias)
-            if node is None and alias in missing:
-                out[repo] = {"repo_status": "not_found"}
-            elif node is None and alias not in {(e.get("path") or [None])[0] for e in errors}:
-                out[repo] = github_graphql_extract(None, now)
-            elif node is not None:
-                out[repo] = github_graphql_extract(node, now)
-            # else: errored for another reason -> omitted (unknown)
+            if alias in gone:
+                out[repo] = (None, set())
+            elif not isinstance(node, dict):
+                out[repo] = ({}, set(parts))
+            else:
+                out[repo] = (node, (cut[alias] | github_missing(node, now, parts)) & set(parts))
         return out
+
+    async def _rest_repos(self, repos: List[Repo], now: datetime) -> Dict[Repo, Any]:
+        return {repo: await self._rest_repo(repo, now) for repo in repos}
 
     async def _rest_repo(self, repo: Repo, now: datetime) -> Dict[str, Any]:
         from app.services.extract import github_rest_extract

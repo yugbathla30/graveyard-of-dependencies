@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 from urllib.parse import quote
 
 from .base import ResponseTooLarge
+from .bigjson import slim_npm
 from .http import HttpClient
 
 REGISTRY = "https://registry.npmjs.org"
@@ -15,15 +16,16 @@ def _enc(name: str) -> str:
 
 
 class NpmProvider:
-    def __init__(self, http: HttpClient, base_url: str = REGISTRY, max_bytes: int = 30_000_000):
+    def __init__(self, http: HttpClient, base_url: str = REGISTRY, max_bytes: int = 120_000_000):
         self._http = http
         self._base = base_url.rstrip("/")
         self._max_bytes = max_bytes
 
     async def fetch(self, name: str) -> Dict[str, Any]:
-        """Full packument. Oversized documents degrade to the ``/latest`` manifest (``_partial: True``)."""
+        """The packument (big ones hold only the fields the app reads). Beyond ``max_bytes`` it degrades to the
+        ``/latest`` manifest (``_partial: True``)."""
         try:
-            return await self._http.get_json(f"{self._base}/{_enc(name)}", max_bytes=self._max_bytes)
+            return await self._http.get_json(f"{self._base}/{_enc(name)}", max_bytes=self._max_bytes, slim=slim_npm)
         except ResponseTooLarge:
             latest = await self._http.get_json(f"{self._base}/{_enc(name)}/latest", max_bytes=2_000_000)
             version = latest.get("version")

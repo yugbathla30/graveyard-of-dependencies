@@ -267,3 +267,11 @@ def test_extract_none(url):
 def test_extract_never_raises_on_garbage():
     for s in ["\x00", "\ud800", "%%%", "http://[", "a/b/c/d", "://", "git+", "github:", "github:/", "git@github.com:"]:
         extract_github_repo(s)
+
+
+@pytest.mark.parametrize("page", ["sponsors/octocat", "orgs/python", "users/octocat", "marketplace/actions", "topics/python", "Settings/profile"])
+def test_github_pages_are_not_repositories(page):
+    url = f"https://github.com/{page}"
+    assert extract_github_repo(url) is None
+    with pytest.raises(InvalidRepoURL):
+        parse_github_repo_url(url)

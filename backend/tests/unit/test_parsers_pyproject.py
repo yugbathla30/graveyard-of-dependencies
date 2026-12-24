@@ -173,3 +173,43 @@ def test_custom_source_file():
 def test_unicode_in_toml():
     res = parse_pyproject('[project]\nname = "ünï"\ndescription = "é"\ndependencies = ["a"]\n')
     assert len(res.dependencies) == 1
+
+
+def test_uv_sources_are_not_the_package_of_that_name_on_pypi():
+    res = parse_pyproject("""
+[project]
+dependencies = ["apache-airflow-shared-logging", "zulint", "torch>=2", "Local_Lib==1.0", "flask>=3"]
+[dependency-groups]
+dev = ["mkdocs-theme"]
+[tool.uv.sources]
+apache-airflow-shared-logging = { workspace = true }
+zulint = { git = "https://github.com/zulip/zulint", rev = "abc" }
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+local-lib = { path = "../lib", editable = true }
+mkdocs_theme = { url = "https://example.org/t.whl" }
+unused = { workspace = true }
+broken = 3
+""")
+    d = by_norm(res)
+    assert {n: x.skipped_reason for n, x in d.items()} == {
+        "apache-airflow-shared-logging": "workspace", "zulint": "git", "torch": None, "local-lib": "path", "flask": None, "mkdocs-theme": "url"}
+    assert d["torch"].constraint == ">=2" and d["local-lib"].constraint == "" and not res.warnings
+
+
+def test_development_dependencies_from_before_pep_735():
+    res = parse_pyproject("""
+[project]
+dependencies = ["httpx"]
+[tool.uv]
+dev-dependencies = ["pytest>=8", "httpx"]
+[tool.pdm.dev-dependencies]
+lint = ["ruff", "-e file:///${PROJECT_ROOT}/tools"]
+""")
+    assert {n: (x.dep_type, x.constraint) for n, x in by_norm(res).items()} == {"httpx": ("prod", ""), "pytest": ("dev", ">=8"), "ruff": ("dev", "")}
+    assert not res.warnings
+
+
+@pytest.mark.parametrize("tool", ["[tool]\nuv = 1\npdm = []", "[tool.uv]\nsources = 4\ndev-dependencies = 'x'", "[tool.pdm]\ndev-dependencies = 1", "[tool.uv.sources]\n' ' = 1"])
+def test_odd_tool_tables_are_ignored(tool):
+    res = parse_pyproject("[project]\ndependencies = ['flask']\n" + tool)
+    assert list(by_norm(res)) == ["flask"] and not res.warnings
