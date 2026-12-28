@@ -168,7 +168,7 @@ jobs:
   dvi:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: yugbathla30/graveyard-of-dependencies@v1
         with:
           path: .
